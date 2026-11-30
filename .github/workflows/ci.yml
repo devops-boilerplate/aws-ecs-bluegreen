@@ -211,58 +211,18 @@ jobs:
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    environment: dev
-
-    defaults:
-      run:
-        working-directory: infra/live/dev
+    permissions:
+      contents: read
+      id-token: write
 
     steps:
       - name: Checkout source
         uses: actions/checkout@v7
 
-      - name: Check whether the dev environment is configured
-        id: config
-        env:
-          ROLE_ARN: ${{ vars.TERRAFORM_ROLE_ARN }}
-        run: |
-          if [ -z "$ROLE_ARN" ]; then
-            echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Terraform plan skipped::Set the dev environment variables (scripts/setup-github-env.sh) to enable this gate."
-          else
-            echo "configured=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Configure AWS credentials (OIDC)
-        if: steps.config.outputs.configured == 'true'
-        uses: aws-actions/configure-aws-credentials@v6
+      - name: Plan with the read-only role
+        uses: ./.github/actions/terraform-plan
         with:
-          role-to-assume: ${{ vars.TERRAFORM_ROLE_ARN }}
-          aws-region: ${{ vars.AWS_REGION }}
-
-      - name: Set up Terraform
-        if: steps.config.outputs.configured == 'true'
-        uses: hashicorp/setup-terraform@v4
-        with:
-          terraform_version: 1.15.5
-
-      - name: Init
-        if: steps.config.outputs.configured == 'true'
-        run: terraform init -input=false -no-color
-
-      - name: Plan
-        if: steps.config.outputs.configured == 'true'
-        run: |
-          set -o pipefail
-          terraform plan -input=false -no-color -lock-timeout=5m -var-file=dev.tfvars -out=tfplan | tee plan.txt
-
-      - name: Publish plan to the job summary
-        if: always()
-        run: |
-          {
-            echo "### Terraform plan (dev)"
-            echo
-            echo '```'
-            head -c 100000 plan.txt 2>/dev/null || echo "No plan output produced."
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          environment: dev
+          role_arn: ${{ vars.TERRAFORM_PLAN_ROLE_ARN_DEV }}
+          aws_region: ${{ vars.AWS_REGION }}
+          required: "false"

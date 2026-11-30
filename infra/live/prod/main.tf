@@ -30,6 +30,9 @@ module "app" {
   github_subject_claims = [
     "${local.github_subject_prefix}:environment:prod",
   ]
+  github_plan_subject_claims = [
+    "${local.github_subject_prefix}:ref:refs/tags/v*",
+  ]
 
   # prod: two tasks, canary 10%/5min, 15-minute window to roll back to blue.
   desired_count                 = 2

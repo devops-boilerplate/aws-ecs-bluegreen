@@ -96,7 +96,15 @@ backend "s3" {
 
 Si le compte ou le bucket change, mettre à jour les deux fichiers `versions.tf`.
 
-## Commandes courantes
+## Premier apply et activation de la CI
+
+L'ordre est important : le premier apply crée les rôles OIDC que la CI assume
+ensuite. Pour chaque environnement :
+
+1. appliquer l'environnement en local ;
+2. lancer `scripts/setup-github-env.sh <env>` pour créer l'environnement GitHub,
+   les 12 variables d'environnement et les variables de dépôt ;
+3. laisser la CI prendre le relais.
 
 ```bash
 cd infra/live/dev
@@ -108,11 +116,22 @@ terraform validate
 terraform plan -var-file=dev.tfvars -out=dev.tfplan
 terraform apply dev.tfplan
 
-terraform output
-terraform state list
+cd ../../..
+AWS_PROFILE=dev-admin ./scripts/setup-github-env.sh dev
 ```
 
 Pour `prod`, remplacer `dev` par `prod` et `dev.tfvars` par `prod.tfvars`.
+
+Après le premier apply, la CI produit le plan prod sur tag, l'applique après
+approbation, puis déploie. Sur `main`, elle applique `dev` avant de déployer.
+
+Commandes utiles ensuite :
+
+```bash
+cd infra/live/dev
+terraform output
+terraform state list
+```
 
 La CI exécute les mêmes contrôles avec Terraform `1.15.5`. En local, une version
 plus récente conforme à `required_version` fonctionne.
@@ -154,7 +173,8 @@ Les variables sont définies dans `infra/modules/app/variables.tf`.
 | `alarm_5xx_threshold` | seuil 5xx par minute | `5` |
 | `alarm_latency_p95_seconds` | seuil p95 | `1` |
 | `github_oidc_provider_arn` | provider OIDC créé par le bootstrap | requis |
-| `github_subject_claims` | sujets OIDC autorisés | requis |
+| `github_subject_claims` | sujets OIDC autorisés pour les rôles CI | requis |
+| `github_plan_subject_claims` | sujets OIDC autorisés pour le rôle de plan read-only | requis |
 | `tags` | tags supplémentaires | `{}` |
 
 Les fichiers `dev.tfvars` et `prod.tfvars` ne contiennent que `aws_region` et
@@ -170,7 +190,7 @@ Chaque environnement expose les sorties utilisées par
 - `ecr_repository_name`, `ecs_cluster_name`, `ecs_service_name` ;
 - `task_definition_family`, `codedeploy_application`,
   `codedeploy_deployment_group` ;
-- `github_app_role_arn`, `github_terraform_role_arn` ;
+- `github_app_role_arn`, `github_terraform_role_arn`, `github_plan_role_arn` ;
 - `container_name`, `container_port`.
 
 Exemple :
@@ -188,12 +208,17 @@ Chaque environnement crée :
 - `aws-ecs-bluegreen-<env>-ecs-task` : rôle applicatif, volontairement vide ;
 - `aws-ecs-bluegreen-<env>-codedeploy` : rôle de service CodeDeploy ;
 - `aws-ecs-bluegreen-<env>-gha-app` : rôle GitHub Actions de déploiement ;
-- `aws-ecs-bluegreen-<env>-gha-terraform` : rôle GitHub Actions Terraform.
+- `aws-ecs-bluegreen-<env>-gha-terraform` : rôle GitHub Actions Terraform ;
+- `aws-ecs-bluegreen-<env>-gha-plan` : rôle GitHub Actions de plan read-only.
 
 Le rôle Terraform peut gérer les ressources régionales nécessaires, le state de
 son environnement et les rôles IAM préfixés par
 `aws-ecs-bluegreen-<env>-`. Il ne peut pas modifier les rôles de l'autre
 environnement.
+
+Le rôle de plan peut uniquement lire le state et les métadonnées du bucket,
+écrire et supprimer l'objet de verrou `terraform.tfstate.tflock`, et appeler les
+API de description en lecture seule. Il ne peut pas modifier l'infrastructure.
 
 Le rôle applicatif ne peut transmettre que les rôles d'exécution et de tâche à
 `ecs-tasks.amazonaws.com`.
@@ -282,6 +307,9 @@ détruire volontairement `prod` :
 Ne pas détruire `infra/bootstrap` sans avoir supprimé les environnements : le
 bucket contient leur state. La suppression d'un bucket versionné exige de
 supprimer toutes les versions des objets.
+
+Un `destroy` complet supprime les rôles OIDC ; il faut refaire le premier apply
+local, puis `scripts/setup-github-env.sh <env>`, avant de réutiliser la CI.
 
 ## Dépannage
 

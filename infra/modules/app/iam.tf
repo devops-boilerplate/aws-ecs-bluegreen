@@ -1,3 +1,37 @@
+locals {
+  read_only_describe_actions = [
+    "application-autoscaling:Describe*",
+    "application-autoscaling:ListTagsForResource",
+    "cloudwatch:Describe*",
+    "cloudwatch:Get*",
+    "cloudwatch:List*",
+    "codedeploy:BatchGet*",
+    "codedeploy:Get*",
+    "codedeploy:List*",
+    "ec2:Describe*",
+    "ecr:Describe*",
+    "ecr:GetLifecyclePolicy",
+    "ecr:ListTagsForResource",
+    "ecs:Describe*",
+    "ecs:List*",
+    "elasticloadbalancing:Describe*",
+    "iam:GetOpenIDConnectProvider",
+    "iam:GetPolicy",
+    "iam:GetPolicyVersion",
+    "iam:GetRole",
+    "iam:GetRolePolicy",
+    "iam:ListOpenIDConnectProviders",
+    "iam:ListAttachedRolePolicies",
+    "iam:ListRolePolicies",
+    "iam:ListRoleTags",
+    "logs:Describe*",
+    "logs:ListTagsForResource",
+    "sns:Get*",
+    "sns:List*",
+    "sts:GetCallerIdentity",
+  ]
+}
+
 # ----------------------------------------------------------------------------
 # ECS task execution role (pull image, write logs)
 # ----------------------------------------------------------------------------
@@ -270,39 +304,9 @@ resource "aws_iam_role_policy" "gha_terraform" {
         Resource = "arn:${local.partition}:s3:::${var.state_bucket_name}/live/${var.environment}/*"
       },
       {
-        Sid    = "ReadOnlyDescribe"
-        Effect = "Allow"
-        Action = [
-          "application-autoscaling:Describe*",
-          "application-autoscaling:ListTagsForResource",
-          "cloudwatch:Describe*",
-          "cloudwatch:Get*",
-          "cloudwatch:List*",
-          "codedeploy:BatchGet*",
-          "codedeploy:Get*",
-          "codedeploy:List*",
-          "ec2:Describe*",
-          "ecr:Describe*",
-          "ecr:GetLifecyclePolicy",
-          "ecr:ListTagsForResource",
-          "ecs:Describe*",
-          "ecs:List*",
-          "elasticloadbalancing:Describe*",
-          "iam:GetOpenIDConnectProvider",
-          "iam:GetPolicy",
-          "iam:GetPolicyVersion",
-          "iam:GetRole",
-          "iam:GetRolePolicy",
-          "iam:ListOpenIDConnectProviders",
-          "iam:ListAttachedRolePolicies",
-          "iam:ListRolePolicies",
-          "iam:ListRoleTags",
-          "logs:Describe*",
-          "logs:ListTagsForResource",
-          "sns:Get*",
-          "sns:List*",
-          "sts:GetCallerIdentity",
-        ]
+        Sid      = "ReadOnlyDescribe"
+        Effect   = "Allow"
+        Action   = local.read_only_describe_actions
         Resource = "*"
       },
       {
@@ -432,6 +436,76 @@ resource "aws_iam_role_policy" "gha_terraform" {
           "iam:UpdateAssumeRolePolicy",
         ]
         Resource = "arn:${local.partition}:iam::${local.account_id}:role/${local.name_prefix}-*"
+      },
+    ]
+  })
+}
+
+# ----------------------------------------------------------------------------
+# GitHub Actions role: produce a read-only Terraform plan
+# ----------------------------------------------------------------------------
+data "aws_iam_policy_document" "github_plan_assume_role" {
+  statement {
+    effect  = "Allow"
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+
+    principals {
+      type        = "Federated"
+      identifiers = [var.github_oidc_provider_arn]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:aud"
+      values   = ["sts.amazonaws.com"]
+    }
+
+    condition {
+      test     = "StringLike"
+      variable = "token.actions.githubusercontent.com:sub"
+      values   = var.github_plan_subject_claims
+    }
+  }
+}
+
+resource "aws_iam_role" "gha_plan" {
+  name               = "${local.name_prefix}-gha-plan"
+  assume_role_policy = data.aws_iam_policy_document.github_plan_assume_role.json
+  tags               = local.tags
+}
+
+resource "aws_iam_role_policy" "gha_plan" {
+  name = "plan"
+  role = aws_iam_role.gha_plan.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "StateBucket"
+        Effect = "Allow"
+        Action = ["s3:GetBucketLocation", "s3:GetBucketVersioning", "s3:ListBucket"]
+        Resource = [
+          "arn:${local.partition}:s3:::${var.state_bucket_name}",
+        ]
+      },
+      {
+        Sid      = "StateRead"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject"]
+        Resource = "arn:${local.partition}:s3:::${var.state_bucket_name}/live/${var.environment}/*"
+      },
+      {
+        Sid      = "StateLock"
+        Effect   = "Allow"
+        Action   = ["s3:PutObject", "s3:DeleteObject"]
+        Resource = "arn:${local.partition}:s3:::${var.state_bucket_name}/live/${var.environment}/terraform.tfstate.tflock"
+      },
+      {
+        Sid      = "ReadOnlyDescribe"
+        Effect   = "Allow"
+        Action   = local.read_only_describe_actions
+        Resource = "*"
       },
     ]
   })

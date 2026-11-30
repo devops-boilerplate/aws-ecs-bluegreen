@@ -148,6 +148,16 @@ variable "github_subject_claims" {
   }
 }
 
+variable "github_plan_subject_claims" {
+  description = "Allowed token.actions.githubusercontent.com:sub claims for the read-only plan role"
+  type        = list(string)
+
+  validation {
+    condition     = length(var.github_plan_subject_claims) > 0
+    error_message = "At least one GitHub OIDC subject claim is required for the plan role."
+  }
+}
+
 variable "tags" {
   description = "Additional tags applied to every resource"
   type        = map(string)

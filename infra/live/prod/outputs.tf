@@ -45,6 +45,10 @@ output "github_terraform_role_arn" {
   value = module.app.github_terraform_role_arn
 }
 
+output "github_plan_role_arn" {
+  value = module.app.github_plan_role_arn
+}
+
 output "container_name" {
   value = module.app.container_name
 }
