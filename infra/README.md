@@ -216,9 +216,9 @@ son environnement et les rôles IAM préfixés par
 `aws-ecs-bluegreen-<env>-`. Il ne peut pas modifier les rôles de l'autre
 environnement.
 
-Le rôle de plan peut uniquement lire le state, écrire et supprimer l'objet de
-verrou `terraform.tfstate.tflock`, et appeler les API de description en lecture
-seule. Il ne peut pas modifier l'infrastructure.
+Le rôle de plan peut uniquement lire le state et les métadonnées du bucket,
+écrire et supprimer l'objet de verrou `terraform.tfstate.tflock`, et appeler les
+API de description en lecture seule. Il ne peut pas modifier l'infrastructure.
 
 Le rôle applicatif ne peut transmettre que les rôles d'exécution et de tâche à
 `ecs-tasks.amazonaws.com`.

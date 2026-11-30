@@ -21,6 +21,9 @@ outputs:
   planned:
     description: Whether a plan was produced
     value: ${{ steps.guard.outputs.planned }}
+  tfplan_sha256:
+    description: SHA-256 of the reviewed tfplan
+    value: ${{ steps.digest.outputs.sha256 }}
 
 runs:
   using: composite
@@ -77,6 +80,13 @@ runs:
         set -o pipefail
         terraform plan -input=false -no-color -lock-timeout=5m \
           -var-file=${{ inputs.environment }}.tfvars -out=tfplan | tee plan.txt
+
+    - name: Record the plan digest
+      id: digest
+      if: steps.guard.outputs.planned == 'true'
+      shell: bash
+      working-directory: infra/live/${{ inputs.environment }}
+      run: echo "sha256=$(sha256sum tfplan | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
     - name: Publish the plan to the job summary
       if: always() && steps.guard.outputs.planned == 'true'

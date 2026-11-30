@@ -15,8 +15,9 @@ flowchart LR
   DeployDev --> SmokeDev[Smoke test]
 
   Tag[Tag vX.Y.Z] --> CI[CI]
-  CI --> Verify[Verify release tag]
-  Verify --> PlanProd[Terraform plan prod read-only]
+  Tag --> Verify[Verify release tag]
+  CI --> PlanProd[Terraform plan prod read-only]
+  Verify --> PlanProd
   PlanProd --> Approval{Approbation prod}
   Approval --> BuildProd[Build, push ECR, scan]
   BuildProd --> ApplyProd[Apply du plan exact]
@@ -89,7 +90,7 @@ construit et pousse l'image, la scanne, applique ce plan exact, puis déploie.
 | `Terraform validate (dev)` | `terraform validate` | oui |
 | `Terraform validate (prod)` | `terraform validate` | oui |
 | `Terraform plan (dev)` | `terraform plan` avec le rôle read-only `gha-plan` | oui, une fois configuré |
-| `Terraform plan (prod)` | `terraform plan` avec le rôle read-only `gha-plan`, sur tag uniquement | oui, pour le déploiement prod |
+| `Terraform plan (prod)` | `terraform plan` avec le rôle read-only `gha-plan`, sur tag uniquement | non, jamais requis sur main ; conditionne le déploiement prod |
 
 Le plan Terraform est volontairement limité à `dev` sur les pull requests. Il
 affiche un avertissement et se termine sans plan tant que la variable de dépôt
@@ -290,14 +291,22 @@ pas la révision déployée par CodeDeploy.
    d'approuver.
 6. Après approbation, dans le même job protégé : l'image est construite et
    poussée avec le tag `v2.1.0`, puis scannée ; l'artefact `tfplan-prod` est
-   téléchargé et son fichier `tfplan` est appliqué tel quel avec le rôle
-   `gha-terraform` ; CodeDeploy déploie en canary 10 % pendant 5 minutes ; le
-   smoke test final valide le service.
+   téléchargé, l'empreinte SHA-256 de son fichier `tfplan` est comparée à celle
+   enregistrée par `Terraform plan (prod)`, puis le fichier est appliqué tel
+   quel avec le rôle `gha-terraform` ; CodeDeploy déploie en canary 10 %
+   pendant 5 minutes ; le smoke test final valide le service.
 7. Les alarmes CloudWatch sont branchées au deployment group. Une alarme ou un
    échec déclenche le rollback automatique de CodeDeploy.
-8. Une nouvelle tentative de `Deploy prod` redemande une approbation. Si
-   l'artefact a expiré ou si le plan n'est plus applicable, il faut relancer le
-   run et approuver à nouveau, ou créer un tag patch : les tags sont immuables.
+8. Une nouvelle tentative de `Deploy prod` redemande une approbation. Le choix
+   du bouton de relance compte :
+   - **Re-run all jobs** recalcule le plan, redemande l'approbation puis
+     réapplique un plan neuf ; c'est la voie à suivre après un apply réussi,
+     un artefact expiré ou un plan devenu inapplicable ;
+   - **Re-run failed jobs** réutilise l'artefact enregistré et son empreinte.
+     Si l'apply a réussi, ce plan est désormais obsolète et l'apply échoue ;
+     ce bouton n'est correct que lorsque l'apply lui-même n'a pas abouti ;
+   - les tags étant immuables, créer un tag patch est l'autre option après un
+     apply réussi.
 
 Créer la release GitHub avec des notes générées. Le push du tag déclenche le
 workflow ; il suffit ensuite d'approuver le déploiement :
@@ -319,6 +328,8 @@ archive le plan :
 
 - nom `tfplan-<env>` (`tfplan-dev`, `tfplan-prod`) ;
 - contenu : le fichier binaire `tfplan` et sa sortie lisible `plan.txt` ;
+- empreinte SHA-256 du fichier `tfplan`, exposée par le job de plan
+  (`tfplan_sha256`) et vérifiée avant l'apply ;
 - rétention 7 jours ;
 - publication de `plan.txt` dans le résumé du job, tronqué à 200 000 octets ;
   l'artefact contient le fichier complet.
@@ -327,12 +338,20 @@ L'artefact peut contenir des valeurs sensibles en clair, y compris des valeurs
 que Terraform masque dans la sortie. Il reste dans le dépôt privé, accessible
 aux membres du dépôt, avec une rétention de 7 jours ; c'est un risque accepté.
 
-`Deploy prod` télécharge `tfplan-prod` et applique ce fichier exact avec
-`terraform apply tfplan` : le plan n'est pas recalculé. Si l'artefact a expiré,
-le téléchargement échoue avec `Unable to download artifact(s)` ; il faut
-relancer le workflow et obtenir une nouvelle approbation, ou créer un tag patch.
-Un plan devenu obsolète, parce que le state a changé entre le plan et l'apply,
-échoue proprement sans apply partiel ; il faut également un nouveau run.
+`Deploy prod` télécharge `tfplan-prod`, vérifie que le fichier `tfplan`
+correspond à l'empreinte SHA-256 publiée par le job de plan, puis applique ce
+fichier exact avec `terraform apply tfplan` : le plan n'est pas recalculé. La
+vérification lie le fichier appliqué au plan revu, même si l'artefact a été
+remplacé par une relance du job de plan. Si l'artefact a expiré, le
+téléchargement échoue avec `Unable to download artifact(s)` ; il faut relancer
+le workflow et obtenir une nouvelle approbation, ou créer un tag patch. Un plan
+devenu obsolète, parce que le state a changé entre le plan et l'apply, échoue
+proprement sans apply partiel ; il faut également un nouveau run.
+
+Après un apply réussi, **Re-run failed jobs** rejoue l'apply avec le même plan
+enregistré, désormais obsolète : l'apply échoue. Utiliser **Re-run all jobs**
+(nouveau plan, nouvelle approbation) ou un tag patch. **Re-run failed jobs**
+n'est correct que lorsque l'apply lui-même n'a pas abouti.
 
 ## Tags, digests et rétention ECR
 
@@ -415,14 +434,14 @@ aws deploy stop-deployment \
 | `Terraform plan skipped` dans la CI | variable de dépôt `TERRAFORM_PLAN_ROLE_ARN_DEV` absente | lancer `scripts/setup-github-env.sh dev` après le premier apply |
 | `Terraform plan role missing` | variable de dépôt `TERRAFORM_PLAN_ROLE_ARN_<ENV>` absente alors que le plan est requis | lancer `scripts/setup-github-env.sh <env>` après le premier apply |
 | `Unable to download artifact(s)` dans `Deploy prod` | artefact `tfplan-prod` expiré (7 jours) ou nom incorrect | relancer le run et approuver, ou créer un tag patch |
-| `state lock` entre le plan et l'apply | verrou `terraform.tfstate.tflock` resté actif, ou state modifié entre-temps | vérifier qu'aucun job ne travaille sur le state ; `terraform force-unlock <lock-id>` puis relancer un plan |
+| `Error acquiring the state lock` | verrou orphelin `terraform.tfstate.tflock` | vérifier qu'aucun job ne travaille sur le state, puis `terraform force-unlock <lock-id>` |
+| `Saved plan is stale` ou sérial de state différent | le state a changé entre le plan et l'apply | ne pas forcer le déverrouillage ; utiliser **Re-run all jobs** (nouveau plan et approbation) ou un tag patch |
 | `tag is immutable` dans ECR | push manuel d'un tag déjà publié | incrémenter la version ou utiliser un rollback |
 | `Deploy prod` reste en attente | approbation de l'environnement | approuver dans **Actions**, vérifier le reviewer configuré |
 | `Failed to create the environment protection rule` | dépôt privé sur un plan sans reviewers | rendre le dépôt public ou passer à GitHub Pro, puis relancer `setup-github-env.sh prod` |
 | CodeDeploy revient à la version précédente | alarme ou échec de santé | consulter `aws deploy get-deployment` et les alarmes CloudWatch |
 | Smoke test en échec | cibles unhealthy, DNS ou démarrage trop lent | vérifier le target group, `aws ecs describe-services`, les logs CloudWatch |
 | `ResourceInUseException` à la destruction | images ECR restantes ou protection ALB | vider l'ECR ou activer `force_delete`, désactiver la protection ALB |
-| `Error acquiring the state lock` | verrou S3 resté actif | `terraform force-unlock <lock-id>` après vérification |
 | `gh: Not Found` dans les scripts | token sans accès admin au dépôt | `gh auth login` avec le scope `repo` |
 
 ## Maintenance
@@ -433,10 +452,10 @@ aws deploy stop-deployment \
   `required_version` ensemble.
 - **Provider AWS** : contrainte `~> 6.74` dans les trois racines Terraform et
   dans le module `app`.
-- **Actions GitHub** : les versions majeures sont épinglées (`@v7`, `@v4`,
-  `@v3`). Elles doivent rester compatibles avec le runtime Node 24 des runners,
-  qui a remplacé Node 20 en 2026. Pour durcir la chaîne d'approvisionnement,
-  les épingler par SHA de commit.
+- **Actions GitHub** : les versions majeures sont épinglées (`@v8`, `@v7`,
+  `@v4`, `@v3`). Elles doivent rester compatibles avec le runtime Node 24 des
+  runners, qui a remplacé Node 20 en 2026. Pour durcir la chaîne
+  d'approvisionnement, les épingler par SHA de commit.
 - **Action de plan** : le plan `dev` et le plan `prod` passent par l'action
   composite `.github/actions/terraform-plan/action.yml`. Le job
   `Terraform plan (dev)` de `ci.yml` conserve ce nom de check pour la protection
@@ -458,13 +477,17 @@ aws deploy stop-deployment \
   protégé applique le plan revu du tag après approbation.
 - L'artefact `tfplan-<env>` est conservé 7 jours et peut contenir des valeurs
   sensibles en clair. Il reste dans le dépôt privé ; au-delà de la rétention, un
-  nouveau plan et une nouvelle approbation sont nécessaires.
+  nouveau plan est nécessaire. En `prod`, ce nouveau plan exige aussi une
+  nouvelle approbation.
 - Les emails d'alarme ne sont pas configurés. Les alarmes restent actives pour
   CodeDeploy, mais aucune notification n'est envoyée.
 - Le plan `dev` n'utilise plus l'environnement GitHub, mais le rôle `gha-plan`
-  de `dev` reste assumable par `pull_request`. Une pull request du dépôt peut
-  donc lire le state `dev` et supprimer son verrou ; les PR de fork sont
-  exclues.
+  de `dev` reste assumable par tout sujet `pull_request`, y compris une pull
+  request de fork dès qu'un mainteneur approuve l'exécution de son workflow. Le
+  rôle est limité à la lecture du state `dev` et à l'écriture/suppression du
+  verrou `dev` ; `prod` n'est pas affecté. La condition du job réduit
+  l'exposition, mais la frontière de sécurité est la confiance IAM, qui ne
+  distingue pas une PR de fork d'une PR de branche.
 - Un seul compte AWS pour `dev` et `prod`. L'isolation repose sur IAM et les
   environnements GitHub, pas sur des comptes séparés.
 - Pas de signature d'image (cosign) : la provenance est attachée à l'image par

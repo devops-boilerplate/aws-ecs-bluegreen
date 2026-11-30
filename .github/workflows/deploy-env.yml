@@ -19,6 +19,10 @@ on:
         description: Artifact name holding the reviewed tfplan
         type: string
         default: ""
+      terraform_plan_sha256:
+        description: SHA-256 of the reviewed tfplan
+        type: string
+        default: ""
     outputs:
       image:
         description: Image reference that was deployed
@@ -197,9 +201,9 @@ jobs:
           subject-digest: ${{ steps.platform.outputs.digest }}
 
       - name: Validate the Terraform plan input
-        if: inputs.terraform_apply && inputs.terraform_plan_artifact == ''
+        if: inputs.terraform_apply && (inputs.terraform_plan_artifact == '' || inputs.terraform_plan_sha256 == '')
         run: |
-          echo "::error::terraform_apply requires terraform_plan_artifact."
+          echo "::error::terraform_apply requires terraform_plan_artifact and terraform_plan_sha256."
           exit 1
 
       - name: Download the reviewed Terraform plan
@@ -208,6 +212,14 @@ jobs:
         with:
           name: ${{ inputs.terraform_plan_artifact }}
           path: infra/live/${{ inputs.environment }}
+
+      - name: Verify the reviewed Terraform plan
+        if: inputs.terraform_apply
+        working-directory: infra/live/${{ inputs.environment }}
+        env:
+          EXPECTED_SHA256: ${{ inputs.terraform_plan_sha256 }}
+        run: |
+          echo "${EXPECTED_SHA256}  tfplan" | sha256sum -c -
 
       - name: Configure AWS credentials (Terraform)
         if: inputs.terraform_apply
@@ -236,7 +248,7 @@ jobs:
         run: terraform apply -input=false -no-color -lock-timeout=5m tfplan
 
       - name: Configure AWS credentials (application)
-        if: inputs.terraform_apply
+        if: always() && inputs.terraform_apply
         uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
