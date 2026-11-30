@@ -125,12 +125,13 @@ configure_environment_variables() {
     exit 1
   fi
 
-  local aws_region app_role terraform_role ecr_repository ecs_cluster ecs_service
+  local aws_region app_role terraform_role plan_role ecr_repository ecs_cluster ecs_service
   local task_family codedeploy_app codedeploy_group alb_name container_name container_port
 
   aws_region="$(jq -r '.aws_region.value // empty' "$output_file")"
   app_role="$(jq -r '.github_app_role_arn.value // empty' "$output_file")"
   terraform_role="$(jq -r '.github_terraform_role_arn.value // empty' "$output_file")"
+  plan_role="$(jq -r '.github_plan_role_arn.value // empty' "$output_file")"
   ecr_repository="$(jq -r '.ecr_repository_name.value // empty' "$output_file")"
   ecs_cluster="$(jq -r '.ecs_cluster_name.value // empty' "$output_file")"
   ecs_service="$(jq -r '.ecs_service_name.value // empty' "$output_file")"
@@ -169,6 +170,19 @@ configure_environment_variables() {
     gh variable set "$name" --env "$environment" --body "${values[$name]}" --repo "$REPO" >/dev/null
     echo "environment ${environment}: ${name}=${values[$name]}"
   done
+
+  local plan_role_variable="TERRAFORM_PLAN_ROLE_ARN_${environment^^}"
+
+  if [[ -z "$plan_role" ]]; then
+    echo "error: Terraform output github_plan_role_arn is empty in ${environment}." >&2
+    exit 1
+  fi
+
+  gh variable set "$plan_role_variable" --body "$plan_role" --repo "$REPO" >/dev/null
+  echo "repository: ${plan_role_variable}=${plan_role}"
+
+  gh variable set AWS_REGION --body "$aws_region" --repo "$REPO" >/dev/null
+  echo "repository: AWS_REGION=${aws_region}"
 
   rm -f "$output_file" "$error_file"
 }
