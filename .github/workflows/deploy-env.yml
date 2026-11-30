@@ -11,6 +11,14 @@ on:
         description: Immutable image tag to build and push
         type: string
         required: true
+      terraform_apply:
+        description: Apply the reviewed Terraform plan before deploying
+        type: boolean
+        default: false
+      terraform_plan_artifact:
+        description: Artifact name holding the reviewed tfplan
+        type: string
+        default: ""
     outputs:
       image:
         description: Image reference that was deployed
@@ -187,6 +195,52 @@ jobs:
         with:
           subject-name: ${{ steps.image.outputs.name }}
           subject-digest: ${{ steps.platform.outputs.digest }}
+
+      - name: Validate the Terraform plan input
+        if: inputs.terraform_apply && inputs.terraform_plan_artifact == ''
+        run: |
+          echo "::error::terraform_apply requires terraform_plan_artifact."
+          exit 1
+
+      - name: Download the reviewed Terraform plan
+        if: inputs.terraform_apply
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.terraform_plan_artifact }}
+          path: infra/live/${{ inputs.environment }}
+
+      - name: Configure AWS credentials (Terraform)
+        if: inputs.terraform_apply
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.TERRAFORM_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Set up Terraform
+        if: inputs.terraform_apply
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.15.5
+
+      - name: Init Terraform
+        if: inputs.terraform_apply
+        working-directory: infra/live/${{ inputs.environment }}
+        run: terraform init -input=false -no-color
+
+      - name: Apply the reviewed Terraform plan
+        if: inputs.terraform_apply
+        working-directory: infra/live/${{ inputs.environment }}
+        env:
+          TF_IN_AUTOMATION: "true"
+          TF_INPUT: "0"
+        run: terraform apply -input=false -no-color -lock-timeout=5m tfplan
+
+      - name: Configure AWS credentials (application)
+        if: inputs.terraform_apply
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
 
       - name: Download the current task definition
         run: |
