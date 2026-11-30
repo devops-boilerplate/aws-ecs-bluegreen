@@ -8,18 +8,19 @@ dépannage.
 
 ```mermaid
 flowchart LR
-  PR[Pull request] --> CI[CI]
-  CI -->|squash merge| Main[main]
-  Main --> DeployDev[Deploy dev]
-  DeployDev --> InfraDev[Terraform apply dev]
-  InfraDev --> BuildDev[Build, scan, push ECR]
-  BuildDev --> CDDev[CodeDeploy all-at-once]
-  CDDev --> SmokeDev[Smoke test]
+  PR[Pull request] --> CIPlan[CI + plan dev read-only]
+  CIPlan -->|squash merge| Main[main]
+  Main --> InfraDev[Terraform apply dev]
+  InfraDev --> DeployDev[Deploy dev]
+  DeployDev --> SmokeDev[Smoke test]
 
-  Tag[Tag vX.Y.Z] --> DeployProd[Deploy prod]
-  DeployProd --> Manual[Lancement manuel depuis le tag]
-  Manual --> BuildProd[Build, scan, push ECR]
-  BuildProd --> CDProd[CodeDeploy canary 10% / 5 min]
+  Tag[Tag vX.Y.Z] --> CI[CI]
+  CI --> Verify[Verify release tag]
+  Verify --> PlanProd[Terraform plan prod read-only]
+  PlanProd --> Approval{Approbation prod}
+  Approval --> BuildProd[Build, scan, push ECR]
+  BuildProd --> ApplyProd[Apply du plan exact]
+  ApplyProd --> CDProd[CodeDeploy canary 10% / 5 min]
   CDProd --> SmokeProd[Smoke test]
 ```
 
@@ -29,8 +30,8 @@ Principes :
   temporaires via OpenID Connect ;
 - une image construite une seule fois par déploiement, poussée avec un tag
   immuable, puis déployée par digest ;
-- la production n'est déployée que depuis un tag semver, par un lancement
-  manuel depuis ce tag ;
+- un tag semver produit un plan prod read-only, puis une approbation unique
+  déclenche le build, l'apply exact de ce plan et le déploiement ;
 - CodeDeploy bascule le trafic entre deux target groups, via un listener de
   production et un listener de test, et peut annuler un déploiement sur alarme ;
 - l'infrastructure est décrite dans Terraform et contrôlée par le même pipeline.
@@ -39,17 +40,20 @@ Principes :
 
 | Workflow | Déclencheur | Rôle assumé | Rôle du workflow |
 | --- | --- | --- | --- |
-| `ci.yml` | pull request vers `main` ; appelé par `deploy.yml` | `TERRAFORM_ROLE_ARN` pour le plan dev uniquement | contrôles de qualité et de sécurité |
-| `deploy.yml` | push sur `main`, push d'un tag `v*`, `workflow_dispatch` | aucun directement | orchestre CI, infrastructure dev et déploiements |
-| `deploy-env.yml` | workflow réutilisable | `AWS_ROLE_ARN` de l'environnement | build, scan, SBOM, attestation, ECR, CodeDeploy, smoke test |
-| `infra.yml` | appelé par `deploy.yml` ; `workflow_dispatch` | `TERRAFORM_ROLE_ARN` de l'environnement | `terraform plan`, puis `apply` si demandé |
+| `ci.yml` | pull request vers `main`, `workflow_dispatch` ; appelé par `deploy.yml` | `TERRAFORM_PLAN_ROLE_ARN_DEV` (variable de dépôt) pour le plan dev | contrôles de qualité et de sécurité |
+| `deploy.yml` | push sur `main`, push d'un tag `v*`, `workflow_dispatch` | aucun directement | orchestre CI, infrastructure dev, plan prod et déploiements |
+| `deploy-env.yml` | workflow réutilisable | `AWS_ROLE_ARN` de l'environnement ; `TERRAFORM_ROLE_ARN` pour l'apply du plan revu | build, scan, SBOM, attestation, ECR, apply éventuel, CodeDeploy, smoke test |
+| `infra.yml` | appelé par `deploy.yml` pour `dev` ; `workflow_dispatch` | `TERRAFORM_ROLE_ARN` de l'environnement | `terraform plan`, puis `apply` si demandé ; voie de secours pour `prod` |
 | `rollback.yml` | `workflow_dispatch` | `AWS_ROLE_ARN` de l'environnement | redéploiement d'une révision de tâche existante |
 
 ### Sur une pull request
 
 `ci.yml` exécute les contrôles. Le job `Terraform plan (dev)` assume le rôle
-Terraform de `dev` via l'environnement GitHub `dev` et publie le plan dans le
-résumé du job. Il est ignoré pour les pull requests issues d'un fork.
+read-only `aws-ecs-bluegreen-dev-gha-plan` via la variable de dépôt
+`TERRAFORM_PLAN_ROLE_ARN_DEV`, sans environnement GitHub, et publie le plan
+dans le résumé du job. Il affiche `Terraform plan skipped` et se termine sans
+plan si la variable de dépôt est absente. Il est ignoré pour les pull requests
+issues d'un fork.
 
 ### Sur `main`
 
@@ -64,9 +68,11 @@ ignoré. Il faut fusionner la branche avant de déployer ou de modifier `dev`.
 ### Sur un tag `v*`
 
 `deploy.yml` exécute `ci.yml`, vérifie que le tag est au format `vX.Y.Z` et
-qu'il pointe vers un commit ancêtre de `main`, puis lance `deploy-env.yml` pour
-`prod`. Le job de déploiement est bloqué tant que l'environnement `prod` n'a pas
-été approuvé.
+qu'il pointe vers un commit ancêtre de `main`. Le job `Terraform plan (prod)`
+produit ensuite le plan prod avec le rôle read-only `gha-plan`, sans
+approbation, et dépose l'artefact `tfplan-prod`. Le job `Deploy prod` est bloqué
+tant que l'environnement `prod` n'a pas été approuvé ; après approbation, il
+construit l'image, applique ce plan exact, puis déploie.
 
 ## Contrôles
 
@@ -82,12 +88,15 @@ qu'il pointe vers un commit ancêtre de `main`, puis lance `deploy-env.yml` pour
 | `Terraform validate (bootstrap)` | `terraform validate` | oui |
 | `Terraform validate (dev)` | `terraform validate` | oui |
 | `Terraform validate (prod)` | `terraform validate` | oui |
-| `Terraform plan (dev)` | `terraform plan` avec le rôle dev | oui, une fois configuré |
+| `Terraform plan (dev)` | `terraform plan` avec le rôle read-only `gha-plan` | oui, une fois configuré |
+| `Terraform plan (prod)` | `terraform plan` avec le rôle read-only `gha-plan`, sur tag uniquement | oui, pour le déploiement prod |
 
 Le plan Terraform est volontairement limité à `dev` sur les pull requests. Il
-affiche un avertissement et se termine sans plan tant que les variables de
-l'environnement `dev` ne sont pas configurées, ce qui permet d'ouvrir la première
-pull request avant le bootstrap AWS.
+affiche un avertissement et se termine sans plan tant que la variable de dépôt
+`TERRAFORM_PLAN_ROLE_ARN_DEV` n'est pas configurée, ce qui permet d'ouvrir la
+première pull request avant le bootstrap AWS. Aucun plan `prod` n'est produit sur
+une pull request : `Terraform plan (prod)` ne s'exécute que sur un tag `v*`,
+avec le rôle read-only de `prod`, et conditionne le déploiement.
 
 Le job `Secret scan` installe le binaire gitleaks épinglé (`8.30.1`) depuis la
 release officielle et vérifie sa somme SHA-256. L'action `gitleaks-action`
@@ -108,13 +117,18 @@ Pendant un déploiement, les contrôles supplémentaires sont :
 
 ### Rôles
 
-Chaque environnement possède trois rôles applicatifs créés par Terraform :
+Chaque environnement possède quatre rôles applicatifs créés par Terraform :
 
 | Rôle | Utilisation | Droits principaux |
 | --- | --- | --- |
 | `aws-ecs-bluegreen-<env>-gha-app` | `deploy-env.yml`, `rollback.yml` | ECR push/pull, enregistrement de définitions de tâche, création de déploiements CodeDeploy, lecture des logs |
-| `aws-ecs-bluegreen-<env>-gha-terraform` | `ci.yml` (plan dev), `infra.yml` | state S3 de l'environnement, ressources Terraform de la région, rôles IAM préfixés |
+| `aws-ecs-bluegreen-<env>-gha-terraform` | `infra.yml` et apply du plan revu dans `deploy-env.yml` | state S3 de l'environnement, ressources Terraform de la région, rôles IAM préfixés |
+| `aws-ecs-bluegreen-<env>-gha-plan` | `ci.yml` (plan dev), `deploy.yml` (plan prod) | state S3 en lecture, verrou `terraform.tfstate.tflock` en écriture, describe read-only |
 | `aws-ecs-bluegreen-<env>-codedeploy` | service CodeDeploy | rôle managé `AWSCodeDeployRoleForECS` |
+
+Le rôle `gha-terraform` n'est plus utilisé par `ci.yml` : seul `gha-plan` y
+produit le plan. `gha-terraform` reste utilisé par `infra.yml` et par l'apply du
+plan revu dans le job protégé `Deploy prod`.
 
 Les rôles ECS d'exécution et de tâche sont également créés par Terraform. Le
 rôle d'application ne peut transmettre que ces deux rôles à ECS.
@@ -124,38 +138,58 @@ rôle d'application ne peut transmettre que ces deux rôles à ECS.
 Le fournisseur OIDC GitHub est créé une seule fois dans `infra/bootstrap`. Les
 rôles de chaque environnement n'acceptent que les sujets suivants :
 
-| Environnement | Sujets autorisés |
-| --- | --- |
-| `dev` | `repo:devops-boilerplate@360516626/aws-ecs-bluegreen@1467806025:ref:refs/heads/main` et `repo:devops-boilerplate@360516626/aws-ecs-bluegreen@1467806025:environment:dev` |
-| `prod` | `repo:devops-boilerplate@360516626/aws-ecs-bluegreen@1467806025:environment:prod` |
+| Environnement | Rôle | Sujets autorisés |
+| --- | --- | --- |
+| `dev` | `gha-app`, `gha-terraform` | `repo:devops-boilerplate@360516626/aws-ecs-bluegreen@1467806025:ref:refs/heads/main` et `repo:devops-boilerplate@360516626/aws-ecs-bluegreen@1467806025:environment:dev` |
+| `dev` | `gha-plan` | `repo:devops-boilerplate@360516626/aws-ecs-bluegreen@1467806025:pull_request` |
+| `prod` | `gha-app`, `gha-terraform` | `repo:devops-boilerplate@360516626/aws-ecs-bluegreen@1467806025:environment:prod` |
+| `prod` | `gha-plan` | `repo:devops-boilerplate@360516626/aws-ecs-bluegreen@1467806025:ref:refs/tags/v*` |
 
 Conséquences :
 
 - renommer le dépôt, l'environnement GitHub ou changer de compte propriétaire
-  casse l'authentification et impose de mettre à jour `github_subject_claims`
-  dans `infra/live/<env>/main.tf` ;
+  casse l'authentification et impose de mettre à jour `github_subject_claims` et
+  `github_plan_subject_claims` dans `infra/live/<env>/main.tf` ;
 - un job qui n'est pas rattaché à l'environnement `prod` ne peut pas assumer le
-  rôle de production ;
+  rôle Terraform d'écriture de production ;
+- le rôle de plan `prod` n'accepte que les tags `v*` : une pull request ne peut
+  ni l'assumer ni lire le state de production ;
 - aucun access key ou secret AWS n'est stocké dans GitHub.
 
 ## Environnements GitHub
 
-Le script `scripts/setup-github-env.sh` crée les environnements et renseigne les
-variables à partir des sorties Terraform. Il doit être lancé après le premier
-`terraform apply` de l'environnement concerné.
+Le script `scripts/setup-github-env.sh` crée les environnements, renseigne les
+12 variables d'environnement et les variables de dépôt à partir des sorties
+Terraform. Il doit être lancé après le premier `terraform apply` de
+l'environnement concerné, car les rôles OIDC sont créés par ce premier apply.
+
+Ordre de bootstrap :
+
+1. appliquer `dev` en local ;
+2. lancer `./scripts/setup-github-env.sh dev` ;
+3. merger sur `main` : la CI applique `dev` et déploie ;
+4. appliquer `prod` en local ;
+5. lancer `./scripts/setup-github-env.sh prod` ;
+6. pousser un tag `vX.Y.Z` : la CI produit le plan prod, l'applique après
+   approbation, puis déploie.
 
 ```bash
+# après le premier apply de dev
 AWS_PROFILE=dev-admin ./scripts/setup-github-env.sh dev
+
+# après le premier apply de prod
 AWS_PROFILE=dev-admin ./scripts/setup-github-env.sh prod
 ```
 
 ### Variables
 
+#### Variables d'environnement
+
 | Variable | Sortie Terraform | Utilisée par |
 | --- | --- | --- |
 | `AWS_REGION` | `aws_region` | tous les workflows AWS |
 | `AWS_ROLE_ARN` | `github_app_role_arn` | `deploy-env.yml`, `rollback.yml` |
-| `TERRAFORM_ROLE_ARN` | `github_terraform_role_arn` | `ci.yml`, `infra.yml` |
+| `TERRAFORM_ROLE_ARN` | `github_terraform_role_arn` | `infra.yml`, apply du plan revu dans `deploy-env.yml` |
 | `ECR_REPOSITORY` | `ecr_repository_name` | `deploy-env.yml` |
 | `ECS_CLUSTER` | `ecs_cluster_name` | `deploy-env.yml`, `rollback.yml` |
 | `ECS_SERVICE` | `ecs_service_name` | `deploy-env.yml`, `rollback.yml` |
@@ -166,7 +200,20 @@ AWS_PROFILE=dev-admin ./scripts/setup-github-env.sh prod
 | `CONTAINER_NAME` | `container_name` | `deploy-env.yml`, `rollback.yml` |
 | `CONTAINER_PORT` | `container_port` | `deploy-env.yml`, `rollback.yml` |
 
-Ce sont des variables, pas des secrets : aucune valeur sensible n'y figure.
+Ces 12 variables sont des variables d'environnement, pas des secrets : aucune
+valeur sensible n'y figure.
+
+#### Variables de dépôt
+
+| Variable | Sortie Terraform | Utilisée par |
+| --- | --- | --- |
+| `TERRAFORM_PLAN_ROLE_ARN_DEV` | `github_plan_role_arn` de `dev` | `ci.yml` |
+| `TERRAFORM_PLAN_ROLE_ARN_PROD` | `github_plan_role_arn` de `prod` | `deploy.yml` (`plan-prod`) |
+| `AWS_REGION` | `aws_region` | jobs de plan, qui n'ont pas d'environnement |
+
+`AWS_REGION` est écrit à la fois comme variable d'environnement et comme
+variable de dépôt : les jobs `Terraform plan (dev)` et `Terraform plan (prod)`
+ne référencent aucun environnement GitHub et lisent donc la valeur de dépôt.
 
 ### Protection de `prod`
 
@@ -181,13 +228,17 @@ L'environnement `prod` est configuré avec :
 
 La politique de branches empêche un job issu d'une branche arbitraire de
 déployer en production, même si son workflow référence l'environnement `prod`.
-L'approbation manuelle est obligatoire pour chaque déploiement prod.
+L'approbation manuelle est obligatoire pour chaque déploiement prod. Le plan
+prod est produit avant l'approbation par un job séparé, sans environnement :
+l'approbation couvre le build, l'apply du plan revu et le déploiement
+applicatif.
 
 ## Flux de développement
 
 1. Une branche est poussée et une pull request vers `main` est ouverte.
-2. `ci.yml` exécute les contrôles. Le plan Terraform de `dev` est publié dans le
-   résumé du job.
+2. `ci.yml` exécute les contrôles. Le plan Terraform de `dev` utilise le rôle
+   read-only `gha-plan` et n'a pas besoin de l'environnement GitHub `dev` ; il
+   est publié dans le résumé du job.
 3. La pull request est fusionnée en squash. La protection de `main` impose une
    branche à jour, tous les checks verts et un historique linéaire.
 4. `deploy.yml` démarre sur `main` :
@@ -205,6 +256,9 @@ L'approbation manuelle est obligatoire pour chaque déploiement prod.
      `<repo>@<digest>` et enregistre une nouvelle révision ;
    - crée un déploiement CodeDeploy all-at-once et attend son succès ;
    - teste `/health`, `/ready` et `/` à travers l'ALB.
+
+   Pour `dev`, `terraform_apply` reste faux : l'apply a déjà eu lieu dans
+   `infra-dev`, et `deploy-env.yml` ne télécharge ni n'applique de plan.
 6. En cas d'échec, le job publie le déploiement CodeDeploy, l'état du service
    ECS et les derniers logs du conteneur.
 
@@ -220,30 +274,65 @@ pas la révision déployée par CodeDeploy.
    ```bash
    git switch main
    git pull
-   git tag -a v2.0.0 -m "v2.0.0"
-   git push origin v2.0.0
+   git tag -a v2.1.0 -m "v2.1.0"
+   git push origin v2.1.0
    ```
 
 3. `deploy.yml` vérifie le format du tag et son appartenance à `main`.
-4. Le job `Deploy prod` attend l'approbation de l'environnement `prod` dans
-   l'onglet **Actions**.
-5. Après approbation, l'image est construite avec le tag `v2.0.0`, poussée,
-   scannée, puis déployée par CodeDeploy en canary 10 % pendant 5 minutes.
-6. Les alarmes CloudWatch sont branchées au deployment group. Une alarme ou un
+4. `Terraform plan (prod)` s'exécute sans approbation avec le rôle read-only
+   `gha-plan` de `prod`. Il publie le plan dans le résumé du run et dépose
+   l'artefact `tfplan-prod`. Si la variable de dépôt
+   `TERRAFORM_PLAN_ROLE_ARN_PROD` est absente, le job échoue avec
+   `Terraform plan role missing`.
+5. Le job `Deploy prod` attend l'approbation de l'environnement `prod` dans
+   l'onglet **Actions**. Le reviewer lit le résumé du job
+   `Terraform plan (prod)`, ou télécharge l'artefact `tfplan-prod`, avant
+   d'approuver.
+6. Après approbation, dans le même job protégé : l'image est construite avec le
+   tag `v2.1.0`, scannée et poussée ; l'artefact `tfplan-prod` est téléchargé et
+   son fichier `tfplan` est appliqué tel quel avec le rôle `gha-terraform` ;
+   CodeDeploy déploie en canary 10 % pendant 5 minutes ; le smoke test final
+   valide le service.
+7. Les alarmes CloudWatch sont branchées au deployment group. Une alarme ou un
    échec déclenche le rollback automatique de CodeDeploy.
-7. Le smoke test final valide le service.
+8. Une nouvelle tentative de `Deploy prod` redemande une approbation. Si
+   l'artefact a expiré ou si le plan n'est plus applicable, il faut relancer le
+   run et approuver à nouveau, ou créer un tag patch : les tags sont immuables.
 
 Créer la release GitHub avec des notes générées. Le push du tag déclenche le
 workflow ; il suffit ensuite d'approuver le déploiement :
 
 ```bash
-gh release create v2.0.0 --generate-notes --verify-tag
+gh release create v2.1.0 --generate-notes --verify-tag
 ```
 
-L'infrastructure de `prod` n'est pas appliquée par le push du tag. Pour un
-changement d'infrastructure, lancer le workflow **Infrastructure** avec
-`environment = prod` et `operation = apply`. Le job attend l'approbation de
-l'environnement `prod`.
+L'infrastructure de `prod` est appliquée par le job protégé à partir du plan
+revu ; `infra.yml` reste la voie de secours. Pour un changement d'infrastructure
+hors release, lancer le workflow **Infrastructure** avec `environment = prod` et
+`operation = apply`. Le job attend l'approbation de l'environnement `prod`,
+calcule un plan et l'applique dans le même job.
+
+### Artefact de plan
+
+L'action composite `.github/actions/terraform-plan/action.yml` produit et
+archive le plan :
+
+- nom `tfplan-<env>` (`tfplan-dev`, `tfplan-prod`) ;
+- contenu : le fichier binaire `tfplan` et sa sortie lisible `plan.txt` ;
+- rétention 7 jours ;
+- publication de `plan.txt` dans le résumé du job, tronqué à 200 000 octets ;
+  l'artefact contient le fichier complet.
+
+L'artefact peut contenir des valeurs sensibles en clair, y compris des valeurs
+que Terraform masque dans la sortie. Il reste dans le dépôt privé, accessible
+aux membres du dépôt, avec une rétention de 7 jours ; c'est un risque accepté.
+
+`Deploy prod` télécharge `tfplan-prod` et applique ce fichier exact avec
+`terraform apply tfplan` : le plan n'est pas recalculé. Si l'artefact a expiré,
+le téléchargement échoue avec `Unable to download artifact(s)` ; il faut
+relancer le workflow et obtenir une nouvelle approbation, ou créer un tag patch.
+Un plan devenu obsolète, parce que le state a changé entre le plan et l'apply,
+échoue proprement sans apply partiel ; il faut également un nouveau run.
 
 ## Tags, digests et rétention ECR
 
@@ -322,8 +411,11 @@ aws deploy stop-deployment \
 
 | Symptôme | Cause probable | Action |
 | --- | --- | --- |
-| `Not authorized to perform sts:AssumeRoleWithWebIdentity` | sujet OIDC, environnement ou dépôt différent | vérifier `github_subject_claims`, le nom de l'environnement et `AWS_ROLE_ARN` |
-| `Terraform plan skipped` dans la CI | variables de l'environnement `dev` absentes | lancer `scripts/setup-github-env.sh dev` |
+| `Not authorized to perform sts:AssumeRoleWithWebIdentity` | sujet OIDC, environnement ou dépôt différent | vérifier `github_subject_claims`, `github_plan_subject_claims`, le nom de l'environnement et le rôle demandé |
+| `Terraform plan skipped` dans la CI | variable de dépôt `TERRAFORM_PLAN_ROLE_ARN_DEV` absente | lancer `scripts/setup-github-env.sh dev` après le premier apply |
+| `Terraform plan role missing` | variable de dépôt `TERRAFORM_PLAN_ROLE_ARN_<ENV>` absente alors que le plan est requis | lancer `scripts/setup-github-env.sh <env>` après le premier apply |
+| `Unable to download artifact(s)` dans `Deploy prod` | artefact `tfplan-prod` expiré (7 jours) ou nom incorrect | relancer le run et approuver, ou créer un tag patch |
+| `state lock` entre le plan et l'apply | verrou `terraform.tfstate.tflock` resté actif, ou state modifié entre-temps | vérifier qu'aucun job ne travaille sur le state ; `terraform force-unlock <lock-id>` puis relancer un plan |
 | `tag is immutable` dans ECR | push manuel d'un tag déjà publié | incrémenter la version ou utiliser un rollback |
 | `Deploy prod` reste en attente | approbation de l'environnement | approuver dans **Actions**, vérifier le reviewer configuré |
 | `Failed to create the environment protection rule` | dépôt privé sur un plan sans reviewers | rendre le dépôt public ou passer à GitHub Pro, puis relancer `setup-github-env.sh prod` |
@@ -345,6 +437,11 @@ aws deploy stop-deployment \
   `@v3`). Elles doivent rester compatibles avec le runtime Node 24 des runners,
   qui a remplacé Node 20 en 2026. Pour durcir la chaîne d'approvisionnement,
   les épingler par SHA de commit.
+- **Action de plan** : le plan `dev` et le plan `prod` passent par l'action
+  composite `.github/actions/terraform-plan/action.yml`. Le job
+  `Terraform plan (dev)` de `ci.yml` conserve ce nom de check pour la protection
+  de `main` ; si l'action change de nom d'artefact ou de rôle, mettre à jour
+  `deploy.yml` (`tfplan-prod`) et les variables de dépôt.
 - **Checks requis** : si un job de `ci.yml` est renommé, mettre à jour
   `scripts/protect-main.sh` et relancer le script.
 - **Alarmes** : renseigner `alarm_emails` dans `infra/live/<env>/<env>.tfvars`,
@@ -355,14 +452,18 @@ aws deploy stop-deployment \
 - HTTP uniquement : pas de TLS, de nom de domaine personnalisé ni de WAF.
 - Un seul NAT gateway pour les deux zones de disponibilité. Les tâches sont
   réparties sur deux zones, mais la sortie internet n'est pas redondante.
-- L'infrastructure de `prod` est appliquée manuellement via `infra.yml`, avec
-  approbation de l'environnement `prod`.
+- Le premier apply de chaque environnement est manuel, car les rôles OIDC sont
+  créés par le stack applicatif. Ensuite, la CI applique le plan revu : `dev`
+  sur `main`, `prod` sur un tag après approbation.
+- L'artefact `tfplan-<env>` est conservé 7 jours et peut contenir des valeurs
+  sensibles en clair. Il reste dans le dépôt privé ; au-delà de la rétention, un
+  nouveau plan et une nouvelle approbation sont nécessaires.
 - Les emails d'alarme ne sont pas configurés. Les alarmes restent actives pour
   CodeDeploy, mais aucune notification n'est envoyée.
-- L'environnement GitHub `dev` n'a pas de protection, afin que le plan Terraform
-  puisse tourner sur les pull requests. Tout collaborateur disposant du droit de
-  pousser une branche peut donc assumer le rôle `dev` depuis un job référençant
-  l'environnement `dev`.
+- Le plan `dev` n'utilise plus l'environnement GitHub, mais le rôle `gha-plan`
+  de `dev` reste assumable par `pull_request`. Une pull request du dépôt peut
+  donc lire le state `dev` et supprimer son verrou ; les PR de fork sont
+  exclues.
 - Un seul compte AWS pour `dev` et `prod`. L'isolation repose sur IAM et les
   environnements GitHub, pas sur des comptes séparés.
 - Pas de signature d'image (cosign) : la provenance est attachée à l'image par
