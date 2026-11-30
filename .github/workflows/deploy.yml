@@ -75,14 +75,38 @@ jobs:
             exit 1
           fi
 
+  plan-prod:
+    name: Terraform plan (prod)
+    needs: [ci, verify-tag]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+
+      - name: Plan with the read-only role
+        uses: ./.github/actions/terraform-plan
+        with:
+          environment: prod
+          role_arn: ${{ vars.TERRAFORM_PLAN_ROLE_ARN_PROD }}
+          aws_region: ${{ vars.AWS_REGION }}
+          required: "true"
+
   deploy-prod:
     name: Deploy prod
-    needs: [ci, verify-tag]
+    needs: [ci, verify-tag, plan-prod]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     uses: ./.github/workflows/deploy-env.yml
     with:
       environment: prod
       image_tag: ${{ github.ref_name }}
+      terraform_apply: true
+      terraform_plan_artifact: tfplan-prod
     permissions:
       contents: read
       id-token: write
