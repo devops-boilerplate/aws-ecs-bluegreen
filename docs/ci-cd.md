@@ -18,7 +18,7 @@ flowchart LR
   CI --> Verify[Verify release tag]
   Verify --> PlanProd[Terraform plan prod read-only]
   PlanProd --> Approval{Approbation prod}
-  Approval --> BuildProd[Build, scan, push ECR]
+  Approval --> BuildProd[Build, push ECR, scan]
   BuildProd --> ApplyProd[Apply du plan exact]
   ApplyProd --> CDProd[CodeDeploy canary 10% / 5 min]
   CDProd --> SmokeProd[Smoke test]
@@ -42,7 +42,7 @@ Principes :
 | --- | --- | --- | --- |
 | `ci.yml` | pull request vers `main`, `workflow_dispatch` ; appelé par `deploy.yml` | `TERRAFORM_PLAN_ROLE_ARN_DEV` (variable de dépôt) pour le plan dev | contrôles de qualité et de sécurité |
 | `deploy.yml` | push sur `main`, push d'un tag `v*`, `workflow_dispatch` | aucun directement | orchestre CI, infrastructure dev, plan prod et déploiements |
-| `deploy-env.yml` | workflow réutilisable | `AWS_ROLE_ARN` de l'environnement ; `TERRAFORM_ROLE_ARN` pour l'apply du plan revu | build, scan, SBOM, attestation, ECR, apply éventuel, CodeDeploy, smoke test |
+| `deploy-env.yml` | workflow réutilisable | `AWS_ROLE_ARN` de l'environnement ; `TERRAFORM_ROLE_ARN` pour l'apply du plan revu | build et push ECR, scan, SBOM, attestation, apply éventuel, CodeDeploy, smoke test |
 | `infra.yml` | appelé par `deploy.yml` pour `dev` ; `workflow_dispatch` | `TERRAFORM_ROLE_ARN` de l'environnement | `terraform plan`, puis `apply` si demandé ; voie de secours pour `prod` |
 | `rollback.yml` | `workflow_dispatch` | `AWS_ROLE_ARN` de l'environnement | redéploiement d'une révision de tâche existante |
 
@@ -72,7 +72,7 @@ qu'il pointe vers un commit ancêtre de `main`. Le job `Terraform plan (prod)`
 produit ensuite le plan prod avec le rôle read-only `gha-plan`, sans
 approbation, et dépose l'artefact `tfplan-prod`. Le job `Deploy prod` est bloqué
 tant que l'environnement `prod` n'a pas été approuvé ; après approbation, il
-construit l'image, applique ce plan exact, puis déploie.
+construit et pousse l'image, la scanne, applique ce plan exact, puis déploie.
 
 ## Contrôles
 
@@ -288,11 +288,11 @@ pas la révision déployée par CodeDeploy.
    l'onglet **Actions**. Le reviewer lit le résumé du job
    `Terraform plan (prod)`, ou télécharge l'artefact `tfplan-prod`, avant
    d'approuver.
-6. Après approbation, dans le même job protégé : l'image est construite avec le
-   tag `v2.1.0`, scannée et poussée ; l'artefact `tfplan-prod` est téléchargé et
-   son fichier `tfplan` est appliqué tel quel avec le rôle `gha-terraform` ;
-   CodeDeploy déploie en canary 10 % pendant 5 minutes ; le smoke test final
-   valide le service.
+6. Après approbation, dans le même job protégé : l'image est construite et
+   poussée avec le tag `v2.1.0`, puis scannée ; l'artefact `tfplan-prod` est
+   téléchargé et son fichier `tfplan` est appliqué tel quel avec le rôle
+   `gha-terraform` ; CodeDeploy déploie en canary 10 % pendant 5 minutes ; le
+   smoke test final valide le service.
 7. Les alarmes CloudWatch sont branchées au deployment group. Une alarme ou un
    échec déclenche le rollback automatique de CodeDeploy.
 8. Une nouvelle tentative de `Deploy prod` redemande une approbation. Si
@@ -453,8 +453,9 @@ aws deploy stop-deployment \
 - Un seul NAT gateway pour les deux zones de disponibilité. Les tâches sont
   réparties sur deux zones, mais la sortie internet n'est pas redondante.
 - Le premier apply de chaque environnement est manuel, car les rôles OIDC sont
-  créés par le stack applicatif. Ensuite, la CI applique le plan revu : `dev`
-  sur `main`, `prod` sur un tag après approbation.
+  créés par le stack applicatif. Ensuite, la CI prend le relais : pour `dev`,
+  `infra-dev` calcule et applique le plan sur `main` ; pour `prod`, le job
+  protégé applique le plan revu du tag après approbation.
 - L'artefact `tfplan-<env>` est conservé 7 jours et peut contenir des valeurs
   sensibles en clair. Il reste dans le dépôt privé ; au-delà de la rétention, un
   nouveau plan et une nouvelle approbation sont nécessaires.
