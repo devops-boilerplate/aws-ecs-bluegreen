@@ -88,6 +88,11 @@ output "github_terraform_role_arn" {
   value       = aws_iam_role.gha_terraform.arn
 }
 
+output "github_plan_role_arn" {
+  description = "IAM role assumed by GitHub Actions to produce a read-only Terraform plan"
+  value       = aws_iam_role.gha_plan.arn
+}
+
 output "cloudwatch_log_group" {
   description = "CloudWatch log group for container logs"
   value       = aws_cloudwatch_log_group.app.name

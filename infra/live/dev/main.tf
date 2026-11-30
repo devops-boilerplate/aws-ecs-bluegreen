@@ -31,6 +31,9 @@ module "app" {
     "${local.github_subject_prefix}:ref:refs/heads/main",
     "${local.github_subject_prefix}:environment:dev",
   ]
+  github_plan_subject_claims = [
+    "${local.github_subject_prefix}:pull_request",
+  ]
 
   # dev: one task, all-at-once deployments, short-lived previous task set.
   desired_count                 = 1
