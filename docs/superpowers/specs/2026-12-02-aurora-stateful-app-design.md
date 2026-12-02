@@ -142,9 +142,10 @@ migration SG --443/53--------------> internet (Secrets Manager, DNS)
 - Runbook de failover forcé en dev :
   `aws rds reboot-db-instance --force-failover`, vérification de `/ready` et du
   proxy, puis smoke test. Pas de workflow automatique.
-- Alarmes Aurora (CPU, ACUUtilization, connexions, mémoire libre, stockage
-  libre), alarmes proxy (ClientConnections, DatabaseConnections, borrow
-  latency), dashboard DB, réutilisation du topic SNS existant.
+- Alarmes Aurora (CPUUtilization, ServerlessDatabaseCapacity, connexions,
+  FreeLocalStorage), alarmes proxy (ClientConnections, DatabaseConnections,
+  DatabaseConnectionsBorrowLatency), dashboard DB, réutilisation du topic SNS
+  existant.
 - Destruction : `deletion_protection = false` et `skip_final_snapshot = true`
   pour le test ; supprimer le proxy, les instances, le cluster et les rôles.
 - Coût estimé : 150-170 $/mois tant que le test tourne.

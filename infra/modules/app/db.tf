@@ -240,3 +240,147 @@ resource "aws_db_proxy_target" "db" {
   target_group_name     = aws_db_proxy_default_target_group.db.name
   db_cluster_identifier = aws_rds_cluster.db.cluster_identifier
 }
+
+# ----------------------------------------------------------------------------
+# Alarms and dashboard
+# ----------------------------------------------------------------------------
+locals {
+  db_alarms = {
+    cpu = {
+      metric     = "CPUUtilization"
+      threshold  = 80
+      comparison = "GreaterThanThreshold"
+    }
+    acu = {
+      metric     = "ServerlessDatabaseCapacity"
+      threshold  = var.db_max_acu * 0.8
+      comparison = "GreaterThanThreshold"
+    }
+    connections = {
+      metric     = "DatabaseConnections"
+      threshold  = 80
+      comparison = "GreaterThanThreshold"
+    }
+    free_storage = {
+      metric     = "FreeLocalStorage"
+      threshold  = 5 * 1024 * 1024 * 1024
+      comparison = "LessThanThreshold"
+    }
+  }
+
+  proxy_alarms = {
+    client_connections = {
+      metric     = "ClientConnections"
+      threshold  = 80
+      comparison = "GreaterThanThreshold"
+    }
+    database_connections = {
+      metric     = "DatabaseConnections"
+      threshold  = 80
+      comparison = "GreaterThanThreshold"
+    }
+    borrow_latency = {
+      metric     = "DatabaseConnectionsBorrowLatency"
+      threshold  = 1000
+      comparison = "GreaterThanThreshold"
+    }
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "db" {
+  for_each = local.db_alarms
+
+  alarm_name          = "${local.name_prefix}-db-${each.key}"
+  namespace           = "AWS/RDS"
+  metric_name         = each.value.metric
+  dimensions          = { DBClusterIdentifier = aws_rds_cluster.db.cluster_identifier }
+  comparison_operator = each.value.comparison
+  threshold           = each.value.threshold
+  evaluation_periods  = 2
+  period              = 300
+  statistic           = "Average"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alarms.arn]
+  ok_actions          = [aws_sns_topic.alarms.arn]
+
+  tags = local.tags
+}
+
+resource "aws_cloudwatch_metric_alarm" "db_proxy" {
+  for_each = local.proxy_alarms
+
+  alarm_name          = "${local.name_prefix}-db-proxy-${each.key}"
+  namespace           = "AWS/RDS"
+  metric_name         = each.value.metric
+  dimensions          = { DBProxyName = aws_db_proxy.db.name }
+  comparison_operator = each.value.comparison
+  threshold           = each.value.threshold
+  evaluation_periods  = 2
+  period              = 300
+  statistic           = "Average"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alarms.arn]
+  ok_actions          = [aws_sns_topic.alarms.arn]
+
+  tags = local.tags
+}
+
+resource "aws_cloudwatch_dashboard" "db" {
+  dashboard_name = "${local.name_prefix}-db"
+
+  dashboard_body = jsonencode({
+    widgets = [
+      {
+        type   = "metric"
+        x      = 0
+        y      = 0
+        width  = 12
+        height = 6
+        properties = {
+          title  = "Aurora capacity and CPU"
+          region = local.region
+          period = 300
+          stat   = "Average"
+          metrics = [
+            ["AWS/RDS", "CPUUtilization", "DBClusterIdentifier", aws_rds_cluster.db.cluster_identifier],
+            ["AWS/RDS", "ServerlessDatabaseCapacity", "DBClusterIdentifier", aws_rds_cluster.db.cluster_identifier],
+          ]
+        }
+      },
+      {
+        type   = "metric"
+        x      = 12
+        y      = 0
+        width  = 12
+        height = 6
+        properties = {
+          title  = "Connections"
+          region = local.region
+          period = 300
+          stat   = "Average"
+          metrics = [
+            ["AWS/RDS", "DatabaseConnections", "DBClusterIdentifier", aws_rds_cluster.db.cluster_identifier],
+            ["AWS/RDS", "ClientConnections", "DBProxyName", aws_db_proxy.db.name],
+            ["AWS/RDS", "DatabaseConnections", "DBProxyName", aws_db_proxy.db.name],
+          ]
+        }
+      },
+      {
+        type   = "metric"
+        x      = 0
+        y      = 6
+        width  = 12
+        height = 6
+        properties = {
+          title  = "Proxy borrow latency"
+          region = local.region
+          period = 300
+          stat   = "Average"
+          metrics = [
+            ["AWS/RDS", "DatabaseConnectionsBorrowLatency", "DBProxyName", aws_db_proxy.db.name],
+          ]
+        }
+      },
+    ]
+  })
+}
