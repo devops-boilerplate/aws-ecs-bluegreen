@@ -2752,6 +2752,22 @@ Ajouter un statement `RunMigrationTask` après `Service` :
       },
 ```
 
+Puis ajouter un statement `DescribeRunTaskNetwork` après `RunMigrationTask`, pour que
+le rôle puisse valider les subnets et le security group de la tâche de migration :
+
+```hcl
+      {
+        Sid      = "DescribeRunTaskNetwork"
+        Effect   = "Allow"
+        Action   = [
+          "ec2:DescribeNetworkInterfaces",
+          "ec2:DescribeSecurityGroups",
+          "ec2:DescribeSubnets",
+        ]
+        Resource = "*"
+      },
+```
+
 Dans `ReadLogs`, ajouter le log group de migration :
 
 ```hcl

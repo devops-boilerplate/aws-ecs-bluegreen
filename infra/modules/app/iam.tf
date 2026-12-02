@@ -236,6 +236,16 @@ resource "aws_iam_role_policy" "gha_app" {
         ]
       },
       {
+        Sid    = "DescribeRunTaskNetwork"
+        Effect = "Allow"
+        Action = [
+          "ec2:DescribeNetworkInterfaces",
+          "ec2:DescribeSecurityGroups",
+          "ec2:DescribeSubnets",
+        ]
+        Resource = "*"
+      },
+      {
         Sid    = "PassTaskRoles"
         Effect = "Allow"
         Action = "iam:PassRole"
