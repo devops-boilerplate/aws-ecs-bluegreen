@@ -2694,6 +2694,7 @@ Dans le statement `ManageRegionalResources` de `aws_iam_role_policy.gha_terrafor
           "rds:ModifyDBClusterParameterGroup",
           "rds:ModifyDBInstance",
           "rds:ModifyDBProxy",
+          "rds:ModifyDBProxyTargetGroup",
           "rds:ModifyDBSubnetGroup",
           "rds:RegisterDBProxyTargets",
           "rds:RemoveTagsFromResource",
@@ -2711,6 +2712,28 @@ Ajouter un statement dédié avant `ManageIamRoles` :
         Condition = {
           StringEquals = {
             "iam:PassedToService" = "rds.amazonaws.com"
+          }
+        }
+      },
+```
+
+Puis ajouter un statement `ManageRdsMasterSecret` après `PassDbProxyRole`, pour que le
+apply puisse créer et taguer le secret maître généré par RDS
+(`manage_master_user_password = true`) :
+
+```hcl
+      {
+        Sid    = "ManageRdsMasterSecret"
+        Effect = "Allow"
+        Action = [
+          "secretsmanager:CreateSecret",
+          "secretsmanager:TagResource",
+        ]
+        Resource = "arn:${local.partition}:secretsmanager:${local.region}:${local.account_id}:secret:rds!*"
+
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion" = local.region
           }
         }
       },

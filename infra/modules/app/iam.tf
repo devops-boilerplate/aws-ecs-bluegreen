@@ -468,6 +468,7 @@ resource "aws_iam_role_policy" "gha_terraform" {
           "rds:ModifyDBClusterParameterGroup",
           "rds:ModifyDBInstance",
           "rds:ModifyDBProxy",
+          "rds:ModifyDBProxyTargetGroup",
           "rds:ModifyDBSubnetGroup",
           "rds:RegisterDBProxyTargets",
           "rds:RemoveTagsFromResource",
@@ -496,6 +497,21 @@ resource "aws_iam_role_policy" "gha_terraform" {
         Condition = {
           StringEquals = {
             "iam:PassedToService" = "rds.amazonaws.com"
+          }
+        }
+      },
+      {
+        Sid    = "ManageRdsMasterSecret"
+        Effect = "Allow"
+        Action = [
+          "secretsmanager:CreateSecret",
+          "secretsmanager:TagResource",
+        ]
+        Resource = "arn:${local.partition}:secretsmanager:${local.region}:${local.account_id}:secret:rds!*"
+
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion" = local.region
           }
         }
       },
