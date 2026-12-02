@@ -504,7 +504,7 @@ EXPOSE 8080
 STOPSIGNAL SIGTERM
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD wget --no-verbose --tries=1 --spider http://127.0.0.1:8080/health || exit 1
+  CMD ["wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:8080/health"]
 
 CMD ["node", "dist/server.js"]
 ```
@@ -1143,7 +1143,7 @@ test("the token provider fetches a fresh token on each call", async () => {
 Run: `npm test`
 Expected: FAIL, `src/db/client.js` absent.
 
-Run: `DATABASE_URL=postgres://postgres:postgres@localhost:5432/app npm run test:db`
+Run: `DATABASE_URL=postgres://postgres:postgres@localhost:5433/app npm run test:db`
 Expected: FAIL, module absent.
 
 - [ ] **Step 3: Implémenter le client DB**
@@ -1338,8 +1338,18 @@ const app = buildApp({
 
 const shutdown = async (signal: string): Promise<void> => {
   app.log.info({ signal }, "shutdown");
-  await app.close();
-  await pool.end();
+  const forceExit = setTimeout(() => process.exit(1), 10_000);
+  forceExit.unref();
+
+  try {
+    await app.close();
+    await pool.end();
+  } catch (error) {
+    app.log.error({ err: error }, "shutdown failed");
+    process.exit(1);
+  }
+
+  clearTimeout(forceExit);
   process.exit(0);
 };
 
@@ -1481,9 +1491,7 @@ Dans `Dockerfile`, ajouter une étape avant le runtime :
 
 ```dockerfile
 FROM node:24-alpine AS certs
-RUN apk add --no-cache curl
-RUN curl -fsSL https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem \
-      -o /global-bundle.pem
+RUN wget -qO /global-bundle.pem https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem
 ```
 
 Dans le runtime, après `COPY drizzle ./drizzle` :
@@ -1597,7 +1605,7 @@ services:
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: app
     ports:
-      - "5432:5432"
+      - "5433:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d app"]
       interval: 5s
@@ -1615,9 +1623,9 @@ Puis :
 ```bash
 npm run build
 docker compose -f compose.yaml up -d --wait db
-DATABASE_URL=postgres://postgres:postgres@localhost:5432/app \
+DATABASE_URL=postgres://postgres:postgres@localhost:5433/app \
   DB_SSL=false ENSURE_APP_ROLE=false npm run db:migrate
-DATABASE_URL=postgres://postgres:postgres@localhost:5432/app npm run test:db
+DATABASE_URL=postgres://postgres:postgres@localhost:5433/app npm run test:db
 docker compose -f compose.yaml down -v
 ```
 
@@ -2908,7 +2916,7 @@ Expected: configuration valide, service `db` présent. Le fichier a été créé
 ```text
 PORT=8080
 APP_VERSION=dev
-DATABASE_URL=postgres://postgres:postgres@localhost:5432/app
+DATABASE_URL=postgres://postgres:postgres@localhost:5433/app
 DB_SSL=false
 ```
 
@@ -2930,7 +2938,7 @@ Ajouter ou remplacer les sections :
 - Tests :
   ```bash
   npm test
-  DATABASE_URL=postgres://postgres:postgres@localhost:5432/app npm run test:db
+  DATABASE_URL=postgres://postgres:postgres@localhost:5433/app npm run test:db
   ```
 - Migrations :
   ```bash
@@ -3007,13 +3015,13 @@ Expected: lint sans sortie, build OK, tests unitaires verts.
 
 ```bash
 docker compose up -d --wait db
-DATABASE_URL=postgres://postgres:postgres@localhost:5432/app \
+DATABASE_URL=postgres://postgres:postgres@localhost:5433/app \
   DB_SSL=false ENSURE_APP_ROLE=false npm run db:migrate
-DATABASE_URL=postgres://postgres:postgres@localhost:5432/app npm run test:db
+DATABASE_URL=postgres://postgres:postgres@localhost:5433/app npm run test:db
 
 # Deux migrations concurrentes doivent se sérialiser sur l'advisory lock.
-( DATABASE_URL=postgres://postgres:postgres@localhost:5432/app DB_SSL=false ENSURE_APP_ROLE=false npm run db:migrate ) &
-( DATABASE_URL=postgres://postgres:postgres@localhost:5432/app DB_SSL=false ENSURE_APP_ROLE=false npm run db:migrate ) &
+( DATABASE_URL=postgres://postgres:postgres@localhost:5433/app DB_SSL=false ENSURE_APP_ROLE=false npm run db:migrate ) &
+( DATABASE_URL=postgres://postgres:postgres@localhost:5433/app DB_SSL=false ENSURE_APP_ROLE=false npm run db:migrate ) &
 wait
 
 docker compose down -v
@@ -3069,6 +3077,8 @@ Expected: `App quality`, `Database`, `Database schema drift`, `Terraform plan (d
 
 ```bash
 gh pr merge --squash --delete-branch
+# Apply the required status checks (including Database and Database schema drift).
+./scripts/protect-main.sh
 sleep 10
 RUN_ID=$(gh run list --workflow=deploy.yml --limit 1 --json databaseId --jq '.[0].databaseId')
 gh run watch "$RUN_ID" --exit-status

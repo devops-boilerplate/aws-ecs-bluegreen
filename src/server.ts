@@ -18,8 +18,18 @@ const app = buildApp({
 
 const shutdown = async (signal: string): Promise<void> => {
   app.log.info({ signal }, "shutdown");
-  await app.close();
-  await pool.end();
+  const forceExit = setTimeout(() => process.exit(1), 10_000);
+  forceExit.unref();
+
+  try {
+    await app.close();
+    await pool.end();
+  } catch (error) {
+    app.log.error({ err: error }, "shutdown failed");
+    process.exit(1);
+  }
+
+  clearTimeout(forceExit);
   process.exit(0);
 };
 

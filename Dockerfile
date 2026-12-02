@@ -22,9 +22,7 @@ RUN npm ci --omit=dev
 
 # ---- RDS CA bundle ----
 FROM node:24-alpine AS certs
-RUN apk add --no-cache curl
-RUN curl -fsSL https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem \
-      -o /global-bundle.pem
+RUN wget -qO /global-bundle.pem https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem
 
 # ---- Runtime stage ----
 FROM node:24-alpine AS runtime
@@ -68,6 +66,6 @@ EXPOSE 8080
 STOPSIGNAL SIGTERM
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD wget --no-verbose --tries=1 --spider http://127.0.0.1:8080/health || exit 1
+  CMD ["wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:8080/health"]
 
 CMD ["node", "dist/server.js"]
