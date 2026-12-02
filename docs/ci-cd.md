@@ -172,7 +172,7 @@ même image que l'application et la commande `node dist/db/migrate.js` :
 
 `deploy-env.yml` suit cet ordre :
 
-1. build ARM64, scan Trivy, SBOM, push ECR et résolution du digest ;
+1. build et push ARM64, résolution du digest, scan Trivy, SBOM et attestation ;
 2. en `prod` uniquement, apply du plan Terraform revu ;
 3. récupération de la task definition de migration, remplacement de l'image
    par le digest déployé et enregistrement d'une nouvelle révision ;
@@ -471,29 +471,44 @@ n'est correct que lorsque l'apply lui-même n'a pas abouti.
 
 ## Exploitation de la base
 
-### Failover manuel en dev
+### Restart drill en dev
 
-`dev` possède un seul writer. Le test force un failover du cluster : le writer
-redémarre, le proxy réachemine les nouvelles connexions et `/health` reste
-`200` (liveness) ; `/ready` peut renvoyer `503` pendant la reprise.
+`dev` possède un seul writer, donc il ne peut pas démontrer un failover de zone
+de disponibilité. Le drill redémarre l'instance ; le proxy réachemine les
+nouvelles connexions et `/health` reste `200` (liveness) ; `/ready` peut
+renvoyer `503` pendant la reprise.
 
 ```bash
-export AWS_PROFILE=dev-admin
-aws rds reboot-db-instance \
-  --db-instance-identifier aws-ecs-bluegreen-dev-1 \
-  --force-failover
-
-ALB=$(terraform -chdir=infra/live/dev output -raw alb_dns_name)
-# attendre 60 à 90 secondes
-sleep 90
-curl -fsS "http://${ALB}/ready"
-./scripts/smoke-test.sh "http://${ALB}"
+set -euo pipefail
+aws rds reboot-db-instance --db-instance-identifier aws-ecs-bluegreen-dev-1
+aws rds wait db-instance-available --db-instance-identifier aws-ecs-bluegreen-dev-1
+curl -s "http://$(terraform -chdir=infra/live/dev output -raw alb_dns_name)/ready"; echo
 ```
 
-Attendu : `/ready` revient à `ready` et le smoke test passe, sans redéploiement.
-Si le service reste `not_ready`, consulter les événements RDS
+Attendu : `/ready` revient à `ready` après le redémarrage, sans redéploiement.
+Ce n'est pas un test de failover AZ. Si le service reste `not_ready`, consulter
+les événements RDS
 (`aws rds describe-events --source-identifier aws-ecs-bluegreen-dev --source-type db-cluster`)
 et les logs de l'application avant de relancer.
+
+### Failover en prod
+
+`prod` possède un writer et un reader sur deux zones. Le failover promeut le
+reader et le proxy réachemine les nouvelles connexions ; `/ready` peut renvoyer
+`503` pendant la reprise.
+
+```bash
+set -euo pipefail
+aws rds failover-db-cluster \
+  --db-cluster-identifier aws-ecs-bluegreen-prod \
+  --target-db-instance-identifier aws-ecs-bluegreen-prod-2
+aws rds wait db-cluster-available --db-cluster-identifier aws-ecs-bluegreen-prod
+curl -s "http://$(terraform -chdir=infra/live/prod output -raw alb_dns_name)/ready"; echo
+```
+
+Attendu : `/ready` revient à `ready` après le failover, sans redéploiement. La
+cible `aws-ecs-bluegreen-prod-2` est le reader ; ne pas utiliser l'identifiant
+du writer comme cible.
 
 ### Destruction du test
 
@@ -601,7 +616,7 @@ aws deploy stop-deployment \
 | `Terraform plan skipped` dans la CI | variable de dépôt `TERRAFORM_PLAN_ROLE_ARN_DEV` absente | lancer `scripts/setup-github-env.sh dev` après le premier apply |
 | `Terraform plan role missing` | variable de dépôt `TERRAFORM_PLAN_ROLE_ARN_<ENV>` absente alors que le plan est requis | lancer `scripts/setup-github-env.sh <env>` après le premier apply |
 | `Database schema drift` en échec | le schéma Drizzle a changé sans migration commitée | lancer `npm run db:generate`, committer `drizzle/` et pousser |
-| `Database` en échec | migration ou test Drizzle cassé | lire le log du job, reproduire avec `npm run test:db` sur PostgreSQL 17 local |
+| `Database` en échec | migration ou test Drizzle cassé | lire le log du job, reproduire avec `DATABASE_URL=postgres://postgres:postgres@localhost:5433/app npm run test:db` sur PostgreSQL 17 local |
 | Tâche `db-migrate` en échec | secret master illisible, sécurité réseau ou SQL invalide | lire `/ecs/<cluster>-migrate` dans CloudWatch, vérifier le rôle d'exécution et le security group de migration |
 | `/ready` renvoie 503 | base, proxy, token IAM, migration ou security group | vérifier `/health`, les logs de l'app, `aws rds describe-db-proxies` et la cible du proxy |
 | Failover plus long que prévu | reprise Aurora ou proxy | consulter `aws rds describe-events`, puis retester `/ready` sans redéployer |

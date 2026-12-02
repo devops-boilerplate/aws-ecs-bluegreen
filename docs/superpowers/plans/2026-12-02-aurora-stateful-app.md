@@ -3263,16 +3263,31 @@ aws deploy list-deployments --application-name aws-ecs-bluegreen-prod \
 
 Expected: `/ready` OK, CRUD OK, déploiement CodeDeploy réussi.
 
-- [ ] **Step 11: Runbook de failover dev (optionnel)**
+- [ ] **Step 11: Runbook de restart dev et failover prod (optionnel)**
+
+`dev` n'a qu'un writer : le drill redémarre l'instance, ce n'est pas un test de
+failover de zone de disponibilité.
 
 ```bash
-export AWS_PROFILE=dev-admin
-aws rds reboot-db-instance --db-instance-identifier aws-ecs-bluegreen-dev-1 --force-failover
-# attendre ~60-90 s
+set -euo pipefail
+aws rds reboot-db-instance --db-instance-identifier aws-ecs-bluegreen-dev-1
+aws rds wait db-instance-available --db-instance-identifier aws-ecs-bluegreen-dev-1
 curl -s "http://$(terraform -chdir=infra/live/dev output -raw alb_dns_name)/ready"; echo
 ```
 
-Expected: `/ready` revient à `ready` après le failover, sans redéploiement.
+`prod` a un writer et un reader : le failover promeut le reader.
+
+```bash
+set -euo pipefail
+aws rds failover-db-cluster \
+  --db-cluster-identifier aws-ecs-bluegreen-prod \
+  --target-db-instance-identifier aws-ecs-bluegreen-prod-2
+aws rds wait db-cluster-available --db-cluster-identifier aws-ecs-bluegreen-prod
+curl -s "http://$(terraform -chdir=infra/live/prod output -raw alb_dns_name)/ready"; echo
+```
+
+Expected: `/ready` revient à `ready` après le redémarrage en dev et après la
+promotion du reader en prod, sans redéploiement.
 
 - [ ] **Step 12: Nettoyage (optionnel, confirmation requise)**
 

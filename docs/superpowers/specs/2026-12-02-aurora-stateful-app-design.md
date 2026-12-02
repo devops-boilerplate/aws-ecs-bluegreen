@@ -139,9 +139,16 @@ migration SG --443/53--------------> internet (Secrets Manager, DNS)
 
 ## Exploitation
 
-- Runbook de failover forcé en dev :
-  `aws rds reboot-db-instance --force-failover`, vérification de `/ready` et du
-  proxy, puis smoke test. Pas de workflow automatique.
+- Runbook de restart en dev : `aws rds reboot-db-instance
+  --db-instance-identifier aws-ecs-bluegreen-dev-1` (redémarrage simple, sans
+  forcer un failover), attente `db-instance-available`, vérification de
+  `/ready` et du proxy, puis smoke test. Avec un seul writer, ce n'est pas un
+  test de failover AZ.
+- Runbook de failover en prod : `aws rds failover-db-cluster
+  --db-cluster-identifier aws-ecs-bluegreen-prod
+  --target-db-instance-identifier aws-ecs-bluegreen-prod-2`, attente
+  `db-cluster-available`, vérification de `/ready` et du proxy, puis smoke test.
+  Pas de workflow automatique.
 - Alarmes Aurora sur le writer (CPUUtilization, ACUUtilization,
   DatabaseConnections) et au niveau cluster (VolumeBytesUsed), alarmes proxy
   (ClientConnections, DatabaseConnections, DatabaseConnectionsBorrowLatency à

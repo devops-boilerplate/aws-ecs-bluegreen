@@ -391,29 +391,36 @@ alarm_emails = ["ops@example.com"]
 
 L'abonnement doit être confirmé par email avant de recevoir les notifications.
 
-## Failover manuel
+## Restart drill et failover
 
-En `dev`, le cluster n'a qu'un writer. Le failover forcé le redémarre ; le proxy
-réachemine les nouvelles connexions et `/health` reste disponible. `/ready`
-peut renvoyer `503` pendant la reprise.
+En `dev`, le cluster n'a qu'un writer : le drill redémarre l'instance, il ne
+démontre pas un failover de zone de disponibilité. Le proxy réachemine les
+nouvelles connexions ; `/health` reste disponible et `/ready` peut renvoyer
+`503` pendant la reprise.
 
 ```bash
-export AWS_PROFILE=dev-admin
-aws rds reboot-db-instance \
-  --db-instance-identifier aws-ecs-bluegreen-dev-1 \
-  --force-failover
-
-ALB=$(terraform -chdir=infra/live/dev output -raw alb_dns_name)
-# attendre 60 à 90 secondes
-sleep 90
-curl -fsS "http://${ALB}/ready"
-./scripts/smoke-test.sh "http://${ALB}"
+set -euo pipefail
+aws rds reboot-db-instance --db-instance-identifier aws-ecs-bluegreen-dev-1
+aws rds wait db-instance-available --db-instance-identifier aws-ecs-bluegreen-dev-1
+curl -s "http://$(terraform -chdir=infra/live/dev output -raw alb_dns_name)/ready"; echo
 ```
 
-Attendu : `/ready` revient à `ready` sans redéploiement, puis le smoke test
-passe. En `prod`, le writer est `<app>-<env>-1` et le reader `<app>-<env>-2` :
-la même commande force la promotion du reader. Si la reprise dépasse quelques
-minutes, consulter `aws rds describe-events`, la cible du proxy
+Attendu : `/ready` revient à `ready` après le redémarrage, sans redéploiement.
+En `prod`, le writer est `<app>-<env>-1` et le reader `<app>-<env>-2` : le
+failover promeut le reader.
+
+```bash
+set -euo pipefail
+aws rds failover-db-cluster \
+  --db-cluster-identifier aws-ecs-bluegreen-prod \
+  --target-db-instance-identifier aws-ecs-bluegreen-prod-2
+aws rds wait db-cluster-available --db-cluster-identifier aws-ecs-bluegreen-prod
+curl -s "http://$(terraform -chdir=infra/live/prod output -raw alb_dns_name)/ready"; echo
+```
+
+Attendu : `/ready` revient à `ready` après la promotion du reader, sans
+redéploiement. Si la reprise dépasse quelques minutes, consulter
+`aws rds describe-events`, la cible du proxy
 (`aws rds describe-db-proxy-targets --db-proxy-name <app>-<env>`) et les logs de
 l'application avant toute autre action.
 
