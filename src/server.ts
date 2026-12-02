@@ -1,12 +1,29 @@
 import { buildApp } from "./app.js";
 import { loadConfig } from "./config.js";
+import type { ItemsRepository } from "./items/repository.js";
 
 const config = loadConfig();
+
+const temporaryRepository: ItemsRepository = {
+  async list() {
+    return [];
+  },
+  async get() {
+    return null;
+  },
+  async create() {
+    throw new Error("database not configured");
+  },
+  async delete() {
+    return false;
+  },
+};
 
 const app = buildApp({
   version: config.version,
   startedAt: Date.now(),
   readiness: async () => {},
+  itemsRepository: temporaryRepository,
 });
 
 const shutdown = async (signal: string): Promise<void> => {

@@ -4,15 +4,19 @@ import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
 import helmet from "@fastify/helmet";
 
 import { registerHealthRoutes } from "./routes/health.js";
+import { registerItemsRoutes } from "./routes/items.js";
+import type { ItemsRepository } from "./items/repository.js";
 
 export interface AppDeps {
   version: string;
   startedAt: number;
   readiness: () => Promise<void>;
+  itemsRepository: ItemsRepository;
   logger?: boolean;
 }
 
 const READ_ONLY_PATHS = new Set(["/", "/health", "/ready"]);
+const ITEM_PATH = /^\/items\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function buildApp(deps: AppDeps): FastifyInstance {
   const app = Fastify({
@@ -37,6 +41,14 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       return reply.status(405).send({ error: "method_not_allowed" });
     }
 
+    if (path === "/items" && !["GET", "POST"].includes(method)) {
+      return reply.status(405).send({ error: "method_not_allowed" });
+    }
+
+    if (ITEM_PATH.test(path) && !["GET", "DELETE"].includes(method)) {
+      return reply.status(405).send({ error: "method_not_allowed" });
+    }
+
     return reply.status(404).send({ error: "not_found" });
   });
 
@@ -55,5 +67,6 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   });
 
   registerHealthRoutes(app, deps);
+  registerItemsRoutes(app, deps.itemsRepository);
   return app;
 }

@@ -2,12 +2,29 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { buildApp } from "../src/app.js";
+import type { ItemsRepository } from "../src/items/repository.js";
+
+const itemsRepository: ItemsRepository = {
+  async list() {
+    return [];
+  },
+  async get() {
+    return null;
+  },
+  async create() {
+    throw new Error("create is not available in health tests");
+  },
+  async delete() {
+    return false;
+  },
+};
 
 function app() {
   return buildApp({
     version: "test",
     startedAt: Date.now(),
     readiness: async () => {},
+    itemsRepository,
     logger: false,
   });
 }
