@@ -31,14 +31,6 @@ export function createPool(config: DatabaseConfig): Pool {
     application_name: "aws-ecs-bluegreen",
   } as const;
 
-  if (config.databaseUrl) {
-    return new Pool({
-      ...common,
-      connectionString: config.databaseUrl,
-      ssl: config.ssl ? { rejectUnauthorized: true } : false,
-    });
-  }
-
   if (config.iamAuth) {
     const signer = new Signer({
       hostname: config.host!,
@@ -55,6 +47,14 @@ export function createPool(config: DatabaseConfig): Pool {
       user: config.user,
       password: createTokenProvider(signer),
       ssl: { rejectUnauthorized: true },
+    });
+  }
+
+  if (config.databaseUrl) {
+    return new Pool({
+      ...common,
+      connectionString: config.databaseUrl,
+      ssl: config.ssl ? { rejectUnauthorized: true } : false,
     });
   }
 

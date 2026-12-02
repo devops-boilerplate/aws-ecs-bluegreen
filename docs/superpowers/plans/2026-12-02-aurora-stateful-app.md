@@ -1190,14 +1190,6 @@ export function createPool(config: DatabaseConfig): Pool {
     application_name: "aws-ecs-bluegreen",
   } as const;
 
-  if (config.databaseUrl) {
-    return new Pool({
-      ...common,
-      connectionString: config.databaseUrl,
-      ssl: config.ssl ? { rejectUnauthorized: true } : false,
-    });
-  }
-
   if (config.iamAuth) {
     const signer = new Signer({
       hostname: config.host!,
@@ -1214,6 +1206,14 @@ export function createPool(config: DatabaseConfig): Pool {
       user: config.user,
       password: createTokenProvider(signer),
       ssl: { rejectUnauthorized: true },
+    });
+  }
+
+  if (config.databaseUrl) {
+    return new Pool({
+      ...common,
+      connectionString: config.databaseUrl,
+      ssl: config.ssl ? { rejectUnauthorized: true } : false,
     });
   }
 
@@ -1253,7 +1253,7 @@ const EnvSchema = z
       .default("false")
       .transform((value) => value === "true"),
     DB_HOST: z.string().optional(),
-    DB_PORT: z.coerce.number().int().default(5432),
+    DB_PORT: z.coerce.number().int().min(1).max(65535).default(5432),
     DB_NAME: z.string().default("app"),
     DB_USER: z.string().default("app"),
     DB_PASSWORD: z.string().optional(),
@@ -1264,6 +1264,12 @@ const EnvSchema = z
       .transform((value) => value === "true"),
   })
   .superRefine((value, ctx) => {
+    if (value.DB_IAM_AUTH && value.DATABASE_URL) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "DATABASE_URL must not be set when DB_IAM_AUTH=true",
+      });
+    }
     if (!value.DATABASE_URL && !value.DB_HOST) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -1336,6 +1342,10 @@ const app = buildApp({
   itemsRepository: repository,
 });
 
+pool.on("error", (error) => {
+  app.log.error({ err: error }, "database pool error");
+});
+
 const shutdown = async (signal: string): Promise<void> => {
   app.log.info({ signal }, "shutdown");
   const forceExit = setTimeout(() => process.exit(1), 10_000);
@@ -1405,7 +1415,11 @@ function sslConfig(): false | { ca?: string; rejectUnauthorized: true } {
 
 function connectionConfig() {
   if (process.env.DATABASE_URL) {
-    return { connectionString: process.env.DATABASE_URL, ssl: sslConfig() };
+    return {
+      connectionString: process.env.DATABASE_URL,
+      ssl: sslConfig(),
+      connectionTimeoutMillis: 5_000,
+    };
   }
 
   return {
@@ -1415,6 +1429,7 @@ function connectionConfig() {
     password: process.env.MIGRATION_DB_PASSWORD,
     database: DATABASE_NAME,
     ssl: sslConfig(),
+    connectionTimeoutMillis: 5_000,
   };
 }
 
@@ -1575,7 +1590,7 @@ Ajouter deux jobs :
       - name: Check generated migrations
         run: |
           npm run db:generate
-          git diff --exit-code drizzle/
+          test -z "$(git status --porcelain drizzle/)"
 ```
 
 Mettre à jour `scripts/protect-main.sh` : ajouter `"Database"` et

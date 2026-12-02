@@ -13,7 +13,7 @@ const EnvSchema = z
       .default("false")
       .transform((value) => value === "true"),
     DB_HOST: z.string().optional(),
-    DB_PORT: z.coerce.number().int().default(5432),
+    DB_PORT: z.coerce.number().int().min(1).max(65535).default(5432),
     DB_NAME: z.string().default("app"),
     DB_USER: z.string().default("app"),
     DB_PASSWORD: z.string().optional(),
@@ -24,6 +24,12 @@ const EnvSchema = z
       .transform((value) => value === "true"),
   })
   .superRefine((value, ctx) => {
+    if (value.DB_IAM_AUTH && value.DATABASE_URL) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "DATABASE_URL must not be set when DB_IAM_AUTH=true",
+      });
+    }
     if (!value.DATABASE_URL && !value.DB_HOST) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,

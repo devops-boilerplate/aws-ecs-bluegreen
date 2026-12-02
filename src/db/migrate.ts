@@ -39,7 +39,11 @@ function sslConfig(): false | { ca?: string; rejectUnauthorized: true } {
 
 function connectionConfig() {
   if (process.env.DATABASE_URL) {
-    return { connectionString: process.env.DATABASE_URL, ssl: sslConfig() };
+    return {
+      connectionString: process.env.DATABASE_URL,
+      ssl: sslConfig(),
+      connectionTimeoutMillis: 5_000,
+    };
   }
 
   return {
@@ -49,6 +53,7 @@ function connectionConfig() {
     password: process.env.MIGRATION_DB_PASSWORD,
     database: DATABASE_NAME,
     ssl: sslConfig(),
+    connectionTimeoutMillis: 5_000,
   };
 }
 

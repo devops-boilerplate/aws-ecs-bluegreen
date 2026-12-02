@@ -16,6 +16,10 @@ const app = buildApp({
   itemsRepository: repository,
 });
 
+pool.on("error", (error) => {
+  app.log.error({ err: error }, "database pool error");
+});
+
 const shutdown = async (signal: string): Promise<void> => {
   app.log.info({ signal }, "shutdown");
   const forceExit = setTimeout(() => process.exit(1), 10_000);

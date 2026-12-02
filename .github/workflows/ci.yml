@@ -146,7 +146,7 @@ jobs:
       - name: Check generated migrations
         run: |
           npm run db:generate
-          git diff --exit-code drizzle/
+          test -z "$(git status --porcelain drizzle/)"
 
   secret-scan:
     name: Secret scan
