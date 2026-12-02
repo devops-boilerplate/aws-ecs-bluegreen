@@ -173,7 +173,7 @@ resource "aws_rds_cluster_instance" "db" {
 
   performance_insights_enabled          = true
   performance_insights_retention_period = 7
-  auto_minor_version_upgrade            = true
+  auto_minor_version_upgrade            = false
   publicly_accessible                   = false
 
   tags = merge(local.tags, { Name = "${local.name_prefix}-${count.index + 1}" })
@@ -362,7 +362,7 @@ resource "aws_ecs_task_definition" "migrate" {
 # Alarms and dashboard
 # ----------------------------------------------------------------------------
 locals {
-  db_writer_alarms = {
+  db_instance_alarm_definitions = {
     cpu = {
       metric     = "CPUUtilization"
       threshold  = 80
@@ -380,6 +380,17 @@ locals {
     }
   }
 
+  # The writer role moves on failover, so the alarms name the instance by index
+  # instead of claiming a role that changes.
+  db_instance_alarms = merge([
+    for instance in aws_rds_cluster_instance.db : {
+      for alarm_key, alarm in local.db_instance_alarm_definitions :
+      "${instance.identifier}-${alarm_key}" => merge(alarm, {
+        instance_identifier = instance.identifier
+      })
+    }
+  ]...)
+
   db_cluster_alarms = {
     volume_bytes_used = {
       metric     = "VolumeBytesUsed"
@@ -394,12 +405,14 @@ locals {
       threshold  = 80
       comparison = "GreaterThanThreshold"
       statistic  = "Sum"
+      period     = 60
     }
     database_connections = {
       metric     = "DatabaseConnections"
       threshold  = 80
       comparison = "GreaterThanThreshold"
       statistic  = "Sum"
+      period     = 60
     }
     borrow_latency = {
       metric = "DatabaseConnectionsBorrowLatency"
@@ -407,17 +420,18 @@ locals {
       threshold  = 1000000
       comparison = "GreaterThanThreshold"
       statistic  = "Average"
+      period     = 300
     }
   }
 }
 
-resource "aws_cloudwatch_metric_alarm" "db_writer" {
-  for_each = local.db_writer_alarms
+resource "aws_cloudwatch_metric_alarm" "db_instance" {
+  for_each = local.db_instance_alarms
 
-  alarm_name          = "${local.name_prefix}-db-${each.key}"
+  alarm_name          = each.key
   namespace           = "AWS/RDS"
   metric_name         = each.value.metric
-  dimensions          = { DBInstanceIdentifier = aws_rds_cluster_instance.db[0].identifier }
+  dimensions          = { DBInstanceIdentifier = each.value.instance_identifier }
   comparison_operator = each.value.comparison
   threshold           = each.value.threshold
   evaluation_periods  = 2
@@ -459,7 +473,7 @@ resource "aws_cloudwatch_metric_alarm" "db_proxy" {
   comparison_operator = each.value.comparison
   threshold           = each.value.threshold
   evaluation_periods  = 2
-  period              = 300
+  period              = each.value.period
   statistic           = each.value.statistic
   treat_missing_data  = "notBreaching"
   alarm_actions       = [aws_sns_topic.alarms.arn]
@@ -484,10 +498,16 @@ resource "aws_cloudwatch_dashboard" "db" {
           region = local.region
           period = 300
           stat   = "Average"
-          metrics = [
-            ["AWS/RDS", "CPUUtilization", "DBClusterIdentifier", aws_rds_cluster.db.cluster_identifier],
-            ["AWS/RDS", "CPUUtilization", "DBInstanceIdentifier", aws_rds_cluster_instance.db[0].identifier],
-          ]
+          metrics = concat(
+            [
+              ["AWS/RDS", "CPUUtilization", "DBClusterIdentifier", aws_rds_cluster.db.cluster_identifier],
+            ],
+            [
+              for instance in aws_rds_cluster_instance.db : [
+                "AWS/RDS", "CPUUtilization", "DBInstanceIdentifier", instance.identifier,
+              ]
+            ],
+          )
         }
       },
       {
@@ -497,13 +517,20 @@ resource "aws_cloudwatch_dashboard" "db" {
         width  = 12
         height = 6
         properties = {
-          title  = "Aurora capacity"
+          title  = "Aurora capacity and ACU utilization"
           region = local.region
           period = 300
           stat   = "Average"
-          metrics = [
-            ["AWS/RDS", "ServerlessDatabaseCapacity", "DBClusterIdentifier", aws_rds_cluster.db.cluster_identifier],
-          ]
+          metrics = concat(
+            [
+              ["AWS/RDS", "ServerlessDatabaseCapacity", "DBClusterIdentifier", aws_rds_cluster.db.cluster_identifier],
+            ],
+            [
+              for instance in aws_rds_cluster_instance.db : [
+                "AWS/RDS", "ACUUtilization", "DBInstanceIdentifier", instance.identifier,
+              ]
+            ],
+          )
         }
       },
       {
@@ -517,11 +544,20 @@ resource "aws_cloudwatch_dashboard" "db" {
           region = local.region
           period = 300
           stat   = "Average"
-          metrics = [
-            ["AWS/RDS", "DatabaseConnections", "DBClusterIdentifier", aws_rds_cluster.db.cluster_identifier],
-            ["AWS/RDS", "ClientConnections", "ProxyName", aws_db_proxy.db.name, { stat = "Sum" }],
-            ["AWS/RDS", "DatabaseConnections", "ProxyName", aws_db_proxy.db.name, { stat = "Sum" }],
-          ]
+          metrics = concat(
+            [
+              ["AWS/RDS", "DatabaseConnections", "DBClusterIdentifier", aws_rds_cluster.db.cluster_identifier],
+            ],
+            [
+              for instance in aws_rds_cluster_instance.db : [
+                "AWS/RDS", "DatabaseConnections", "DBInstanceIdentifier", instance.identifier,
+              ]
+            ],
+            [
+              ["AWS/RDS", "ClientConnections", "ProxyName", aws_db_proxy.db.name, { stat = "Sum", period = 60 }],
+              ["AWS/RDS", "DatabaseConnections", "ProxyName", aws_db_proxy.db.name, { stat = "Sum", period = 60 }],
+            ],
+          )
         }
       },
       {

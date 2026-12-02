@@ -736,7 +736,7 @@ export default defineConfig({
   dbCredentials: {
     url:
       process.env.DATABASE_URL ??
-      "postgres://postgres:postgres@localhost:5432/app",
+      "postgres://postgres:postgres@localhost:5433/app",
   },
 });
 ```
@@ -1459,6 +1459,12 @@ async function grantAppPrivileges(client: Client): Promise<void> {
   await client.query(
     `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${APP_USER}`,
   );
+  await client.query(
+    `GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${APP_USER}`,
+  );
+  await client.query(
+    `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO ${APP_USER}`,
+  );
 }
 
 async function main(): Promise<void> {
@@ -1693,7 +1699,7 @@ aws rds describe-db-engine-versions --engine aurora-postgresql \
   --output text | tr '\t' '\n' | sort -V | tail -1
 ```
 
-Expected: une version `17.x` (par exemple `17.11`). Utiliser cette valeur comme défaut de `db_engine_version`. La requête reste la source de vérité.
+Expected: une version `17.x` (par exemple `17.11`). Utiliser cette valeur comme défaut de `db_engine_version`. La requête reste la source de vérité. La version est épinglée : `auto_minor_version_upgrade = false` sur les instances, et une montée est un changement explicite de `db_engine_version`, revu, appliqué avec Terraform puis vérifié via `/ready`.
 
 - [ ] **Step 2: Ajouter les variables**
 
@@ -1852,7 +1858,7 @@ resource "aws_rds_cluster_instance" "db" {
 
   performance_insights_enabled          = true
   performance_insights_retention_period = 7
-  auto_minor_version_upgrade            = true
+  auto_minor_version_upgrade            = false
   publicly_accessible                   = false
 
   tags = merge(local.tags, { Name = "${local.name_prefix}-${count.index + 1}" })
@@ -2202,11 +2208,15 @@ git commit -m "Add RDS Proxy with end-to-end IAM authentication"
 
 - [ ] **Step 1: Ajouter les alarmes**
 
+Les alarmes CPU, ACU et connexions couvrent chaque instance : le rôle writer
+change au failover, donc les noms référencent l'instance par son index. Les
+connexions proxy sont sur 60 secondes, le borrow latency sur 300 secondes.
+
 Dans `db.tf` :
 
 ```hcl
 locals {
-  db_writer_alarms = {
+  db_instance_alarm_definitions = {
     cpu = {
       metric     = "CPUUtilization"
       threshold  = 80
@@ -2224,6 +2234,17 @@ locals {
     }
   }
 
+  # The writer role moves on failover, so the alarms name the instance by index
+  # instead of claiming a role that changes.
+  db_instance_alarms = merge([
+    for instance in aws_rds_cluster_instance.db : {
+      for alarm_key, alarm in local.db_instance_alarm_definitions :
+      "${instance.identifier}-${alarm_key}" => merge(alarm, {
+        instance_identifier = instance.identifier
+      })
+    }
+  ]...)
+
   db_cluster_alarms = {
     volume_bytes_used = {
       metric     = "VolumeBytesUsed"
@@ -2238,12 +2259,14 @@ locals {
       threshold  = 80
       comparison = "GreaterThanThreshold"
       statistic  = "Sum"
+      period     = 60
     }
     database_connections = {
       metric     = "DatabaseConnections"
       threshold  = 80
       comparison = "GreaterThanThreshold"
       statistic  = "Sum"
+      period     = 60
     }
     borrow_latency = {
       metric = "DatabaseConnectionsBorrowLatency"
@@ -2251,17 +2274,18 @@ locals {
       threshold  = 1000000
       comparison = "GreaterThanThreshold"
       statistic  = "Average"
+      period     = 300
     }
   }
 }
 
-resource "aws_cloudwatch_metric_alarm" "db_writer" {
-  for_each = local.db_writer_alarms
+resource "aws_cloudwatch_metric_alarm" "db_instance" {
+  for_each = local.db_instance_alarms
 
-  alarm_name          = "${local.name_prefix}-db-${each.key}"
+  alarm_name          = each.key
   namespace           = "AWS/RDS"
   metric_name         = each.value.metric
-  dimensions          = { DBInstanceIdentifier = aws_rds_cluster_instance.db[0].identifier }
+  dimensions          = { DBInstanceIdentifier = each.value.instance_identifier }
   comparison_operator = each.value.comparison
   threshold           = each.value.threshold
   evaluation_periods  = 2
@@ -2303,7 +2327,7 @@ resource "aws_cloudwatch_metric_alarm" "db_proxy" {
   comparison_operator = each.value.comparison
   threshold           = each.value.threshold
   evaluation_periods  = 2
-  period              = 300
+  period              = each.value.period
   statistic           = each.value.statistic
   treat_missing_data  = "notBreaching"
   alarm_actions       = [aws_sns_topic.alarms.arn]
@@ -2332,10 +2356,16 @@ resource "aws_cloudwatch_dashboard" "db" {
           region = local.region
           period = 300
           stat   = "Average"
-          metrics = [
-            ["AWS/RDS", "CPUUtilization", "DBClusterIdentifier", aws_rds_cluster.db.cluster_identifier],
-            ["AWS/RDS", "CPUUtilization", "DBInstanceIdentifier", aws_rds_cluster_instance.db[0].identifier],
-          ]
+          metrics = concat(
+            [
+              ["AWS/RDS", "CPUUtilization", "DBClusterIdentifier", aws_rds_cluster.db.cluster_identifier],
+            ],
+            [
+              for instance in aws_rds_cluster_instance.db : [
+                "AWS/RDS", "CPUUtilization", "DBInstanceIdentifier", instance.identifier,
+              ]
+            ],
+          )
         }
       },
       {
@@ -2345,13 +2375,20 @@ resource "aws_cloudwatch_dashboard" "db" {
         width  = 12
         height = 6
         properties = {
-          title  = "Aurora capacity"
+          title  = "Aurora capacity and ACU utilization"
           region = local.region
           period = 300
           stat   = "Average"
-          metrics = [
-            ["AWS/RDS", "ServerlessDatabaseCapacity", "DBClusterIdentifier", aws_rds_cluster.db.cluster_identifier],
-          ]
+          metrics = concat(
+            [
+              ["AWS/RDS", "ServerlessDatabaseCapacity", "DBClusterIdentifier", aws_rds_cluster.db.cluster_identifier],
+            ],
+            [
+              for instance in aws_rds_cluster_instance.db : [
+                "AWS/RDS", "ACUUtilization", "DBInstanceIdentifier", instance.identifier,
+              ]
+            ],
+          )
         }
       },
       {
@@ -2365,11 +2402,20 @@ resource "aws_cloudwatch_dashboard" "db" {
           region = local.region
           period = 300
           stat   = "Average"
-          metrics = [
-            ["AWS/RDS", "DatabaseConnections", "DBClusterIdentifier", aws_rds_cluster.db.cluster_identifier],
-            ["AWS/RDS", "ClientConnections", "ProxyName", aws_db_proxy.db.name, { stat = "Sum" }],
-            ["AWS/RDS", "DatabaseConnections", "ProxyName", aws_db_proxy.db.name, { stat = "Sum" }],
-          ]
+          metrics = concat(
+            [
+              ["AWS/RDS", "DatabaseConnections", "DBClusterIdentifier", aws_rds_cluster.db.cluster_identifier],
+            ],
+            [
+              for instance in aws_rds_cluster_instance.db : [
+                "AWS/RDS", "DatabaseConnections", "DBInstanceIdentifier", instance.identifier,
+              ]
+            ],
+            [
+              ["AWS/RDS", "ClientConnections", "ProxyName", aws_db_proxy.db.name, { stat = "Sum", period = 60 }],
+              ["AWS/RDS", "DatabaseConnections", "ProxyName", aws_db_proxy.db.name, { stat = "Sum", period = 60 }],
+            ],
+          )
         }
       },
       {
@@ -3270,24 +3316,30 @@ failover de zone de disponibilité.
 
 ```bash
 set -euo pipefail
+export AWS_PROFILE=dev-admin
 aws rds reboot-db-instance --db-instance-identifier aws-ecs-bluegreen-dev-1
 aws rds wait db-instance-available --db-instance-identifier aws-ecs-bluegreen-dev-1
-curl -s "http://$(terraform -chdir=infra/live/dev output -raw alb_dns_name)/ready"; echo
+ALB=$(terraform -chdir=infra/live/dev output -raw alb_dns_name)
+curl -fsS "http://${ALB}/ready"; echo
+./scripts/smoke-test.sh "http://${ALB}"
 ```
 
 `prod` a un writer et un reader : le failover promeut le reader.
 
 ```bash
 set -euo pipefail
+export AWS_PROFILE=dev-admin
 aws rds failover-db-cluster \
   --db-cluster-identifier aws-ecs-bluegreen-prod \
   --target-db-instance-identifier aws-ecs-bluegreen-prod-2
 aws rds wait db-cluster-available --db-cluster-identifier aws-ecs-bluegreen-prod
-curl -s "http://$(terraform -chdir=infra/live/prod output -raw alb_dns_name)/ready"; echo
+ALB=$(terraform -chdir=infra/live/prod output -raw alb_dns_name)
+curl -fsS "http://${ALB}/ready"; echo
+./scripts/smoke-test.sh "http://${ALB}"
 ```
 
-Expected: `/ready` revient à `ready` après le redémarrage en dev et après la
-promotion du reader en prod, sans redéploiement.
+Expected: `/ready` revient à `ready` et le smoke test passe après le
+redémarrage en dev et après la promotion du reader en prod, sans redéploiement.
 
 - [ ] **Step 12: Nettoyage (optionnel, confirmation requise)**
 

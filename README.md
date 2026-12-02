@@ -53,7 +53,8 @@ flowchart TB
 - Deux target groups (blue/green) pilotés par CodeDeploy.
 - Aurora PostgreSQL 17 Serverless v2 dans les sous-réseaux privés : un writer
   de 0,5 à 2 ACU en `dev`, un writer et un reader de 0,5 à 4 ACU en `prod`.
-  Stockage chiffré, sauvegardes 7 jours, logs PostgreSQL dans CloudWatch.
+  Version 17.x épinglée (`auto_minor_version_upgrade = false`), stockage
+  chiffré, sauvegardes 7 jours, logs PostgreSQL dans CloudWatch.
 - RDS Proxy en `IAM_AUTH`, TLS requis. Aucun mot de passe applicatif : l'app
   génère un token IAM pour chaque nouvelle connexion.
 - Migrations Drizzle versionnées dans `drizzle/`, appliquées par la tâche

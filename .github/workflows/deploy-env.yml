@@ -277,6 +277,9 @@ jobs:
         run: |
           set -euo pipefail
 
+          : "${DB_MIGRATION_TASK_DEFINITION:?run scripts/setup-github-env.sh for this environment}"
+          : "${DB_MIGRATION_SECURITY_GROUP:?run scripts/setup-github-env.sh for this environment}"
+
           jq 'del(
             .taskDefinitionArn,
             .revision,

@@ -148,8 +148,8 @@ CodeDeploy.
 - Le rôle IAM du proxy possède `rds-db:connect` sur la ressource du cluster
   Aurora pour `app`. Le proxy utilise `IAM_AUTH` par défaut et exige TLS.
 - Le rôle PostgreSQL `app` est créé par la migration, reçoit `rds_iam`,
-  `CONNECT` sur la base et les droits DML sur les tables. Il ne peut pas
-  modifier le schéma.
+  `CONNECT` sur la base, les droits DML sur les tables et `USAGE, SELECT` sur
+  les séquences. Il ne peut pas modifier le schéma.
 
 Aucun mot de passe applicatif n'existe dans Terraform, dans la task definition
 ou dans GitHub. Le seul secret de base est le secret master géré par RDS,
@@ -166,7 +166,8 @@ même image que l'application et la commande `node dist/db/migrate.js` :
   master RDS-managed, exposé par ECS `secrets` ; le rôle d'exécution a
   `secretsmanager:GetSecretValue` sur ce secret ;
 - `ENSURE_APP_ROLE=true` crée ou met à jour le rôle `app`, lui accorde
-  `rds_iam`, puis les droits DML et les privilèges par défaut ;
+  `rds_iam`, puis les droits DML sur les tables, `USAGE, SELECT` sur les
+  séquences et les privilèges par défaut correspondants ;
 - `pg_advisory_lock` sérialise deux migrations concurrentes ;
 - `DB_SSL=true` et le bundle CA RDS sont utilisés pour la connexion TLS.
 
@@ -480,13 +481,17 @@ renvoyer `503` pendant la reprise.
 
 ```bash
 set -euo pipefail
+export AWS_PROFILE=dev-admin
 aws rds reboot-db-instance --db-instance-identifier aws-ecs-bluegreen-dev-1
 aws rds wait db-instance-available --db-instance-identifier aws-ecs-bluegreen-dev-1
-curl -s "http://$(terraform -chdir=infra/live/dev output -raw alb_dns_name)/ready"; echo
+ALB=$(terraform -chdir=infra/live/dev output -raw alb_dns_name)
+curl -fsS "http://${ALB}/ready"; echo
+./scripts/smoke-test.sh "http://${ALB}"
 ```
 
-Attendu : `/ready` revient à `ready` après le redémarrage, sans redéploiement.
-Ce n'est pas un test de failover AZ. Si le service reste `not_ready`, consulter
+Attendu : `/ready` revient à `ready` après le redémarrage et le smoke test
+passe, sans redéploiement. Ce n'est pas un test de failover AZ. Si le service
+reste `not_ready`, consulter
 les événements RDS
 (`aws rds describe-events --source-identifier aws-ecs-bluegreen-dev --source-type db-cluster`)
 et les logs de l'application avant de relancer.
@@ -499,16 +504,19 @@ reader et le proxy réachemine les nouvelles connexions ; `/ready` peut renvoyer
 
 ```bash
 set -euo pipefail
+export AWS_PROFILE=dev-admin
 aws rds failover-db-cluster \
   --db-cluster-identifier aws-ecs-bluegreen-prod \
   --target-db-instance-identifier aws-ecs-bluegreen-prod-2
 aws rds wait db-cluster-available --db-cluster-identifier aws-ecs-bluegreen-prod
-curl -s "http://$(terraform -chdir=infra/live/prod output -raw alb_dns_name)/ready"; echo
+ALB=$(terraform -chdir=infra/live/prod output -raw alb_dns_name)
+curl -fsS "http://${ALB}/ready"; echo
+./scripts/smoke-test.sh "http://${ALB}"
 ```
 
-Attendu : `/ready` revient à `ready` après le failover, sans redéploiement. La
-cible `aws-ecs-bluegreen-prod-2` est le reader ; ne pas utiliser l'identifiant
-du writer comme cible.
+Attendu : `/ready` revient à `ready` après le failover et le smoke test passe,
+sans redéploiement. La cible `aws-ecs-bluegreen-prod-2` est le reader ; ne pas
+utiliser l'identifiant du writer comme cible.
 
 ### Destruction du test
 
@@ -640,8 +648,11 @@ aws deploy stop-deployment \
 - **Provider AWS** : contrainte `~> 6.74` dans les trois racines Terraform et
   dans le module `app`.
 - **Aurora** : la version du moteur est épinglée par `db_engine_version`
-  (`17.11` par défaut) dans `infra/modules/app/variables.tf`. Une mise à jour
-  passe par un apply Terraform, puis une vérification de `/ready`.
+  (`17.11` par défaut) dans `infra/modules/app/variables.tf`, et les instances
+  ont `auto_minor_version_upgrade = false`. RDS ne monte donc pas les versions
+  mineures automatiquement : une mise à jour est un changement explicite de
+  `db_engine_version`, revu puis appliqué avec Terraform, suivi d'une
+  vérification de `/ready`.
 - **Schéma de base** : après une modification de `src/db/schema.ts`, lancer
   `npm run db:generate`, committer `drizzle/`, puis laisser le job
   `Database schema drift` valider l'absence d'écart.

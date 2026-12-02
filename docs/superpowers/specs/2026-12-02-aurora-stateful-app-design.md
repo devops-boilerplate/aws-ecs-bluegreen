@@ -58,7 +58,7 @@ PostgreSQL Serverless v2, des migrations SQL versionnées avec Drizzle Kit.
 | Élément | Décision |
 | --- | --- |
 | Moteur | Aurora PostgreSQL, engine mode `provisioned`, Serverless v2 |
-| Version | dernière 17.x disponible dans `eu-north-1`, épinglée |
+| Version | dernière 17.x disponible dans `eu-north-1`, épinglée ; `auto_minor_version_upgrade = false`, montée manuelle par changement de `db_engine_version`, apply Terraform puis vérification de `/ready` |
 | Capacité dev | writer unique, 0,5-2 ACU |
 | Capacité prod | writer + reader, 0,5-4 ACU, writer en AZ0, reader en AZ1 |
 | Réseau | subnets privés, DB subnet group sur 2 AZ, aucun accès public |
@@ -77,7 +77,8 @@ PostgreSQL Serverless v2, des migrations SQL versionnées avec Drizzle Kit.
 - Pas d'endpoint read-only : le reader sert au failover, pas au read scaling.
 - Auth IAM de bout en bout : aucun mot de passe applicatif, aucun secret pour
   le proxy.
-- Rôle DB `app` avec `rds_iam`, grants DML uniquement.
+- Rôle DB `app` avec `rds_iam`, grants DML sur les tables et `USAGE, SELECT`
+  sur les séquences.
 - Le rôle du proxy reçoit `rds-db:connect` sur la ressource cluster pour `app`.
 - Le task role de l'app reçoit `rds-db:connect` sur la ressource proxy pour
   `app`.
@@ -149,9 +150,11 @@ migration SG --443/53--------------> internet (Secrets Manager, DNS)
   --target-db-instance-identifier aws-ecs-bluegreen-prod-2`, attente
   `db-cluster-available`, vérification de `/ready` et du proxy, puis smoke test.
   Pas de workflow automatique.
-- Alarmes Aurora sur le writer (CPUUtilization, ACUUtilization,
-  DatabaseConnections) et au niveau cluster (VolumeBytesUsed), alarmes proxy
-  (ClientConnections, DatabaseConnections, DatabaseConnectionsBorrowLatency à
+- Alarmes Aurora sur chaque instance (CPUUtilization, ACUUtilization,
+  DatabaseConnections), avec le nom de l'instance plutôt qu'une revendication
+  de rôle writer qui change au failover, et au niveau cluster (VolumeBytesUsed).
+- Alarmes proxy : ClientConnections et DatabaseConnections sur une période de
+  60 secondes, DatabaseConnectionsBorrowLatency sur 300 secondes (seuil
   1 seconde), dashboard DB, réutilisation du topic SNS existant.
 - Destruction : `deletion_protection = false` et `skip_final_snapshot = true`
   pour le test ; supprimer le proxy, les instances, le cluster et les rôles.

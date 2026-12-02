@@ -278,7 +278,10 @@ de tâche de l'application et de la migration à `ecs-tasks.amazonaws.com`.
 ### Cluster Aurora
 
 - Moteur `aurora-postgresql` en mode `provisioned` avec Serverless v2, version
-  épinglée par `db_engine_version` (`17.11` par défaut).
+  épinglée par `db_engine_version` (`17.11` par défaut). Les instances ont
+  `auto_minor_version_upgrade = false` : une montée de version est un
+  changement explicite de `db_engine_version`, appliqué avec Terraform puis
+  vérifié via `/ready`.
 - `dev` : un writer, 0,5 à 2 ACU. `prod` : un writer et un reader, 0,5 à 4 ACU.
   Les instances sont réparties sur deux zones et `promotion_tier` suit l'index.
 - Base `app`, utilisateur master `appadmin`. Le mot de passe master est géré par
@@ -329,7 +332,8 @@ l'application et la commande `node dist/db/migrate.js` :
 - `MIGRATION_DB_USER` et `MIGRATION_DB_PASSWORD` viennent du secret master
   RDS-managed ; le rôle d'exécution de migration peut le lire ;
 - `ENSURE_APP_ROLE=true` crée le rôle `app`, accorde `rds_iam`, `CONNECT`,
-  `USAGE` sur le schéma et les droits DML ;
+  `USAGE` sur le schéma, les droits DML sur les tables et `USAGE, SELECT` sur
+  les séquences ;
 - `pg_advisory_lock` sérialise deux migrations concurrentes ;
 - les logs partent dans `/ecs/<app>-<env>-migrate`.
 
@@ -373,11 +377,12 @@ Chaque environnement crée :
 - cinq alarmes ALB/target groups : 5xx ALB, 5xx cible, latence p95, unhealthy
   blue, unhealthy green ;
 - une alarme CPU sur le service ECS ;
-- trois alarmes sur le writer Aurora : `CPUUtilization`, `ACUUtilization` et
-  `DatabaseConnections` ;
+- trois alarmes par instance Aurora (`CPUUtilization`, `ACUUtilization` et
+  `DatabaseConnections`), soit trois en `dev` et six en `prod` ;
 - une alarme cluster `VolumeBytesUsed` ;
-- trois alarmes proxy : `ClientConnections`, `DatabaseConnections` et
-  `DatabaseConnectionsBorrowLatency` (seuil 1 seconde) ;
+- trois alarmes proxy : `ClientConnections` et `DatabaseConnections` sur une
+  période de 60 secondes, et `DatabaseConnectionsBorrowLatency` sur 300 secondes
+  (seuil 1 seconde) ;
 - deux dashboards : `<app>-<env>-overview` et `<app>-<env>-db`.
 
 Les cinq alarmes ALB/target groups sont branchées au deployment group
@@ -400,26 +405,32 @@ nouvelles connexions ; `/health` reste disponible et `/ready` peut renvoyer
 
 ```bash
 set -euo pipefail
+export AWS_PROFILE=dev-admin
 aws rds reboot-db-instance --db-instance-identifier aws-ecs-bluegreen-dev-1
 aws rds wait db-instance-available --db-instance-identifier aws-ecs-bluegreen-dev-1
-curl -s "http://$(terraform -chdir=infra/live/dev output -raw alb_dns_name)/ready"; echo
+ALB=$(terraform -chdir=infra/live/dev output -raw alb_dns_name)
+curl -fsS "http://${ALB}/ready"; echo
+./scripts/smoke-test.sh "http://${ALB}"
 ```
 
-Attendu : `/ready` revient à `ready` après le redémarrage, sans redéploiement.
-En `prod`, le writer est `<app>-<env>-1` et le reader `<app>-<env>-2` : le
-failover promeut le reader.
+Attendu : `/ready` revient à `ready` après le redémarrage et le smoke test
+passe, sans redéploiement. En `prod`, le writer est `<app>-<env>-1` et le reader
+`<app>-<env>-2` : le failover promeut le reader.
 
 ```bash
 set -euo pipefail
+export AWS_PROFILE=dev-admin
 aws rds failover-db-cluster \
   --db-cluster-identifier aws-ecs-bluegreen-prod \
   --target-db-instance-identifier aws-ecs-bluegreen-prod-2
 aws rds wait db-cluster-available --db-cluster-identifier aws-ecs-bluegreen-prod
-curl -s "http://$(terraform -chdir=infra/live/prod output -raw alb_dns_name)/ready"; echo
+ALB=$(terraform -chdir=infra/live/prod output -raw alb_dns_name)
+curl -fsS "http://${ALB}/ready"; echo
+./scripts/smoke-test.sh "http://${ALB}"
 ```
 
-Attendu : `/ready` revient à `ready` après la promotion du reader, sans
-redéploiement. Si la reprise dépasse quelques minutes, consulter
+Attendu : `/ready` revient à `ready` après la promotion du reader et le smoke
+test passe, sans redéploiement. Si la reprise dépasse quelques minutes, consulter
 `aws rds describe-events`, la cible du proxy
 (`aws rds describe-db-proxy-targets --db-proxy-name <app>-<env>`) et les logs de
 l'application avant toute autre action.
