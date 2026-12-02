@@ -13,7 +13,6 @@ export interface AppDeps {
 }
 
 const READ_ONLY_PATHS = new Set(["/", "/health", "/ready"]);
-const ITEM_PATH = /^\/items\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function buildApp(deps: AppDeps): FastifyInstance {
   const app = Fastify({
@@ -26,6 +25,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
 
   app.addHook("onSend", async (request, reply, payload) => {
     reply.header("x-request-id", request.id);
+    reply.header("cache-control", "no-store");
     return payload;
   });
 
@@ -37,14 +37,6 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       return reply.status(405).send({ error: "method_not_allowed" });
     }
 
-    if (path === "/items" && !["GET", "POST"].includes(method)) {
-      return reply.status(405).send({ error: "method_not_allowed" });
-    }
-
-    if (ITEM_PATH.test(path) && !["GET", "DELETE"].includes(method)) {
-      return reply.status(405).send({ error: "method_not_allowed" });
-    }
-
     return reply.status(404).send({ error: "not_found" });
   });
 
@@ -53,8 +45,13 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       return reply.status(400).send({ error: "bad_request" });
     }
 
-    request.log.error({ err: error }, "request failed");
-    return reply.status(500).send({ error: "internal_error" });
+    const statusCode = error.statusCode ?? 500;
+    if (statusCode >= 500) {
+      request.log.error({ err: error }, "request failed");
+    }
+    return reply.status(statusCode).send({
+      error: statusCode < 500 ? "bad_request" : "internal_error",
+    });
   });
 
   registerHealthRoutes(app, deps);

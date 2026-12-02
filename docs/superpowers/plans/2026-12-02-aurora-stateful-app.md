@@ -78,6 +78,7 @@ Expected: `Document the Aurora stateful app design`.
 - Modify : `eslint.config.js`
 - Modify : `Dockerfile`
 - Modify : `.dockerignore`
+- Modify : `.gitignore`
 - Create : `tsconfig.json`
 - Create : `src/config.ts`
 - Create : `src/app.ts`
@@ -89,8 +90,8 @@ Expected: `Document the Aurora stateful app design`.
 **Interfaces :**
 - Consumes : rien.
 - Produces :
-  - `buildApp(deps: AppDeps, options?: FastifyServerOptions): FastifyInstance`
-  - `AppDeps { version: string; startedAt: number; readiness: () => Promise<void> }`
+  - `buildApp(deps: AppDeps): FastifyInstance`
+  - `AppDeps { version: string; startedAt: number; readiness: () => Promise<void>; logger?: boolean }`
   - `loadConfig(env?: NodeJS.ProcessEnv): Config`
   - routes `/health`, `/ready`, `/`, handler 404/405/400.
 
@@ -174,7 +175,7 @@ Expected: FAIL, `Cannot find module '../src/app.js'` ou `tsx` absent.
 
 ```bash
 npm install fastify @fastify/helmet
-npm install -D typescript tsx @types/node @eslint/js eslint globals typescript-eslint
+npm install -D typescript tsx @types/node@^24 @eslint/js eslint globals typescript-eslint
 ```
 
 Remplacer `package.json` par :
@@ -188,8 +189,9 @@ Remplacer `package.json` par :
   "main": "dist/server.js",
   "scripts": {
     "start": "node dist/server.js",
-    "dev": "node --env-file=.env --import tsx --watch src/server.ts",
-    "build": "tsc -p tsconfig.json",
+    "dev": "node --env-file-if-exists=.env --import tsx --watch src/server.ts",
+    "clean": "rm -rf dist",
+    "build": "npm run clean && tsc -p tsconfig.json",
     "test": "tsx --test test/*.test.ts",
     "test:db": "tsx --test test/db/*.test.ts",
     "lint": "eslint ."
@@ -323,10 +325,7 @@ Créer `src/app.ts` :
 ```typescript
 import { randomUUID } from "node:crypto";
 
-import Fastify, {
-  type FastifyInstance,
-  type FastifyServerOptions,
-} from "fastify";
+import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
 import helmet from "@fastify/helmet";
 
 import { registerHealthRoutes } from "./routes/health.js";
@@ -339,7 +338,6 @@ export interface AppDeps {
 }
 
 const READ_ONLY_PATHS = new Set(["/", "/health", "/ready"]);
-const ITEM_PATH = /^\/items\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function buildApp(deps: AppDeps): FastifyInstance {
   const app = Fastify({
@@ -352,6 +350,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
 
   app.addHook("onSend", async (request, reply, payload) => {
     reply.header("x-request-id", request.id);
+    reply.header("cache-control", "no-store");
     return payload;
   });
 
@@ -363,24 +362,21 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       return reply.status(405).send({ error: "method_not_allowed" });
     }
 
-    if (path === "/items" && !["GET", "POST"].includes(method)) {
-      return reply.status(405).send({ error: "method_not_allowed" });
-    }
-
-    if (ITEM_PATH.test(path) && !["GET", "DELETE"].includes(method)) {
-      return reply.status(405).send({ error: "method_not_allowed" });
-    }
-
     return reply.status(404).send({ error: "not_found" });
   });
 
-  app.setErrorHandler((error, request, reply) => {
+  app.setErrorHandler((error: FastifyError, request, reply) => {
     if (error.validation) {
       return reply.status(400).send({ error: "bad_request" });
     }
 
-    request.log.error({ err: error }, "request failed");
-    return reply.status(500).send({ error: "internal_error" });
+    const statusCode = error.statusCode ?? 500;
+    if (statusCode >= 500) {
+      request.log.error({ err: error }, "request failed");
+    }
+    return reply.status(statusCode).send({
+      error: statusCode < 500 ? "bad_request" : "internal_error",
+    });
   });
 
   registerHealthRoutes(app, deps);
@@ -404,7 +400,17 @@ const app = buildApp({
 
 const shutdown = async (signal: string): Promise<void> => {
   app.log.info({ signal }, "shutdown");
-  await app.close();
+  const forceExit = setTimeout(() => process.exit(1), 10_000);
+  forceExit.unref();
+
+  try {
+    await app.close();
+  } catch (error) {
+    app.log.error({ err: error }, "shutdown failed");
+    process.exit(1);
+  }
+
+  clearTimeout(forceExit);
   process.exit(0);
 };
 
@@ -522,7 +528,7 @@ Expected: build réussi.
 - [ ] **Step 8: Commiter**
 
 ```bash
-git add package.json package-lock.json tsconfig.json eslint.config.js Dockerfile .dockerignore src test
+git add package.json package-lock.json tsconfig.json eslint.config.js Dockerfile .dockerignore .gitignore src test
 git commit -m "Move the app to TypeScript and Fastify"
 ```
 
@@ -944,6 +950,11 @@ Mettre à jour le helper `app()` de `test/health.test.ts` pour fournir un
 `itemsRepository` factice (les quatre méthodes de `ItemsRepository`, avec des
 retours vides ou une erreur pour `create`). Sinon, les tests de santé
 existants appellent `buildApp` sans le nouveau champ requis.
+
+Réintroduire aussi, dans le `setNotFoundHandler` de `src/app.ts`, les branches
+405 retirées en Task 1 : `/items` n'accepte que `GET`/`POST`, et
+`/items/:id` (UUID) n'accepte que `GET`/`DELETE`. Sans elles, Fastify répond
+404 au lieu de 405 pour les méthodes non supportées.
 
 - [ ] **Step 8: Mettre à jour le serveur**
 

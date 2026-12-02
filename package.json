@@ -6,8 +6,9 @@
   "main": "dist/server.js",
   "scripts": {
     "start": "node dist/server.js",
-    "dev": "node --env-file=.env --import tsx --watch src/server.ts",
-    "build": "tsc -p tsconfig.json",
+    "dev": "node --env-file-if-exists=.env --import tsx --watch src/server.ts",
+    "clean": "rm -rf dist",
+    "build": "npm run clean && tsc -p tsconfig.json",
     "test": "tsx --test test/*.test.ts",
     "test:db": "tsx --test test/db/*.test.ts",
     "lint": "eslint ."
@@ -22,7 +23,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@types/node": "^26.6.11",
+    "@types/node": "^24.19.4",
     "eslint": "^10.16.0",
     "globals": "^17.15.0",
     "tsx": "^4.23.15",
