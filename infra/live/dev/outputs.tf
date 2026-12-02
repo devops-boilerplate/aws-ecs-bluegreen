@@ -56,3 +56,19 @@ output "container_name" {
 output "container_port" {
   value = module.app.container_port
 }
+
+output "db_cluster_identifier" {
+  value = module.app.db_cluster_identifier
+}
+
+output "db_cluster_endpoint" {
+  value = module.app.db_cluster_endpoint
+}
+
+output "db_reader_endpoint" {
+  value = module.app.db_reader_endpoint
+}
+
+output "db_master_secret_arn" {
+  value = module.app.db_master_secret_arn
+}

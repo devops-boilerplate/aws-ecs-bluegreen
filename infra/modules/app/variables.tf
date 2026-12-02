@@ -115,6 +115,77 @@ variable "ecr_force_delete" {
   default     = false
 }
 
+variable "db_engine_version" {
+  description = "Aurora PostgreSQL engine version"
+  type        = string
+  default     = "17.11"
+}
+
+variable "db_min_acu" {
+  description = "Minimum Aurora Serverless v2 capacity in ACUs"
+  type        = number
+  default     = 0.5
+}
+
+variable "db_max_acu" {
+  description = "Maximum Aurora Serverless v2 capacity in ACUs"
+  type        = number
+  default     = 2
+}
+
+variable "db_instance_count" {
+  description = "Number of Aurora instances (1 = writer only, 2 = writer + reader)"
+  type        = number
+  default     = 1
+
+  validation {
+    condition     = contains([1, 2], var.db_instance_count)
+    error_message = "db_instance_count must be 1 or 2."
+  }
+}
+
+variable "db_backup_retention_days" {
+  description = "Aurora automated backup retention in days"
+  type        = number
+  default     = 7
+}
+
+variable "db_deletion_protection" {
+  description = "Enable Aurora cluster deletion protection"
+  type        = bool
+  default     = false
+}
+
+variable "db_skip_final_snapshot" {
+  description = "Skip the final snapshot when the cluster is deleted"
+  type        = bool
+  default     = true
+}
+
+variable "db_name" {
+  description = "Application database name"
+  type        = string
+  default     = "app"
+}
+
+variable "db_master_username" {
+  description = "Aurora master username"
+  type        = string
+  default     = "appadmin"
+}
+
+variable "db_app_username" {
+  description = "Application database role using IAM authentication"
+  type        = string
+  default     = "app"
+}
+
+variable "db_port" {
+  description = "Aurora PostgreSQL port"
+  type        = number
+  default     = 5432
+}
+
 variable "alarm_emails" {
   description = "Email addresses subscribed to the SNS alarm topic"
   type        = list(string)

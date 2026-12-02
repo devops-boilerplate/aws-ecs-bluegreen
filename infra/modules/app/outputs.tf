@@ -107,3 +107,35 @@ output "alarm_topic_arn" {
   description = "SNS topic receiving runtime alarms"
   value       = aws_sns_topic.alarms.arn
 }
+
+output "db_cluster_identifier" {
+  value = aws_rds_cluster.db.cluster_identifier
+}
+
+output "db_cluster_endpoint" {
+  value = aws_rds_cluster.db.endpoint
+}
+
+output "db_reader_endpoint" {
+  value = aws_rds_cluster.db.reader_endpoint
+}
+
+output "db_port" {
+  value = aws_rds_cluster.db.port
+}
+
+output "db_name" {
+  value = aws_rds_cluster.db.database_name
+}
+
+output "db_master_secret_arn" {
+  value = aws_rds_cluster.db.master_user_secret[0].secret_arn
+}
+
+output "db_security_group_id" {
+  value = aws_security_group.db.id
+}
+
+output "db_resource_id" {
+  value = aws_rds_cluster.db.cluster_resource_id
+}
