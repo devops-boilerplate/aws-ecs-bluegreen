@@ -15,3 +15,7 @@ test
 scripts
 eslint.config.js
 .npmrc
+dist
+.env
+.env.*
+.superpowers
