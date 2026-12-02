@@ -1693,7 +1693,7 @@ aws rds describe-db-engine-versions --engine aurora-postgresql \
   --output text | tr '\t' '\n' | sort -V | tail -1
 ```
 
-Expected: une version `17.x` (par exemple `17.5`). Utiliser cette valeur comme défaut de `db_engine_version`.
+Expected: une version `17.x` (par exemple `17.11`). Utiliser cette valeur comme défaut de `db_engine_version`. La requête reste la source de vérité.
 
 - [ ] **Step 2: Ajouter les variables**
 
@@ -1703,7 +1703,7 @@ Dans `infra/modules/app/variables.tf`, après `ecr_force_delete` :
 variable "db_engine_version" {
   description = "Aurora PostgreSQL engine version"
   type        = string
-  default     = "17.5"
+  default     = "17.11"
 }
 
 variable "db_min_acu" {
@@ -1892,7 +1892,7 @@ output "db_security_group_id" {
 }
 
 output "db_resource_id" {
-  value = aws_rds_cluster.db.resource_id
+  value = aws_rds_cluster.db.cluster_resource_id
 }
 ```
 
@@ -2109,7 +2109,7 @@ resource "aws_iam_role_policy" "db_proxy" {
     Statement = [{
       Effect   = "Allow"
       Action   = "rds-db:connect"
-      Resource = "arn:${local.partition}:rds-db:${local.region}:${local.account_id}:dbuser:${aws_rds_cluster.db.resource_id}/${var.db_app_username}"
+      Resource = "arn:${local.partition}:rds-db:${local.region}:${local.account_id}:dbuser:${aws_rds_cluster.db.cluster_resource_id}/${var.db_app_username}"
     }]
   })
 }
