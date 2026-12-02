@@ -242,6 +242,123 @@ resource "aws_db_proxy_target" "db" {
 }
 
 # ----------------------------------------------------------------------------
+# Database migration task (one-off, run by the deploy workflow)
+# ----------------------------------------------------------------------------
+resource "aws_cloudwatch_log_group" "migrate" {
+  name              = "/ecs/${local.name_prefix}-migrate"
+  retention_in_days = var.log_retention_days
+
+  tags = merge(local.tags, { Name = "${local.name_prefix}-migrate" })
+}
+
+resource "aws_iam_role" "migrate_execution" {
+  name = "${local.name_prefix}-migrate-execution"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "ecs-tasks.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+
+  tags = local.tags
+}
+
+resource "aws_iam_role_policy_attachment" "migrate_execution_managed" {
+  role       = aws_iam_role.migrate_execution.name
+  policy_arn = "arn:${local.partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+}
+
+resource "aws_iam_role_policy" "migrate_execution_secret" {
+  name = "master-secret"
+  role = aws_iam_role.migrate_execution.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = "secretsmanager:GetSecretValue"
+      Resource = aws_rds_cluster.db.master_user_secret[0].secret_arn
+    }]
+  })
+}
+
+resource "aws_iam_role" "migrate_task" {
+  name = "${local.name_prefix}-migrate-task"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "ecs-tasks.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+
+  tags = local.tags
+}
+
+resource "aws_ecs_task_definition" "migrate" {
+  family                   = "${local.name_prefix}-migrate"
+  network_mode             = "awsvpc"
+  requires_compatibilities = ["FARGATE"]
+  cpu                      = 256
+  memory                   = 512
+  execution_role_arn       = aws_iam_role.migrate_execution.arn
+  task_role_arn            = aws_iam_role.migrate_task.arn
+
+  runtime_platform {
+    operating_system_family = "LINUX"
+    cpu_architecture        = "ARM64"
+  }
+
+  container_definitions = jsonencode([
+    {
+      name      = "migrate"
+      image     = "${aws_ecr_repository.app.repository_url}:${var.image_tag}"
+      essential = true
+      command   = ["node", "dist/db/migrate.js"]
+
+      environment = [
+        { name = "MIGRATION_DB_HOST", value = aws_rds_cluster.db.endpoint },
+        { name = "MIGRATION_DB_PORT", value = tostring(var.db_port) },
+        { name = "DB_NAME", value = var.db_name },
+        { name = "APP_DB_USER", value = var.db_app_username },
+        { name = "ENSURE_APP_ROLE", value = "true" },
+        { name = "DB_SSL", value = "true" },
+        { name = "DB_CA_PATH", value = "/app/certs/global-bundle.pem" },
+      ]
+
+      secrets = [
+        {
+          name      = "MIGRATION_DB_USER"
+          valueFrom = "${aws_rds_cluster.db.master_user_secret[0].secret_arn}:username::"
+        },
+        {
+          name      = "MIGRATION_DB_PASSWORD"
+          valueFrom = "${aws_rds_cluster.db.master_user_secret[0].secret_arn}:password::"
+        },
+      ]
+
+      logConfiguration = {
+        logDriver = "awslogs"
+        options = {
+          "awslogs-group"         = aws_cloudwatch_log_group.migrate.name
+          "awslogs-region"        = local.region
+          "awslogs-stream-prefix" = "migrate"
+        }
+      }
+
+      stopTimeout = 120
+    }
+  ])
+
+  tags = merge(local.tags, { Name = "${local.name_prefix}-migrate" })
+}
+
+# ----------------------------------------------------------------------------
 # Alarms and dashboard
 # ----------------------------------------------------------------------------
 locals {

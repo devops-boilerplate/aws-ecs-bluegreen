@@ -72,3 +72,11 @@ output "db_reader_endpoint" {
 output "db_master_secret_arn" {
   value = module.app.db_master_secret_arn
 }
+
+output "db_migration_task_definition_family" {
+  value = module.app.db_migration_task_definition_family
+}
+
+output "db_migration_security_group_id" {
+  value = module.app.db_migration_security_group_id
+}

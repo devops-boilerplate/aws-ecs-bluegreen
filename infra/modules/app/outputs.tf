@@ -143,3 +143,15 @@ output "db_resource_id" {
 output "db_proxy_endpoint" {
   value = aws_db_proxy.db.endpoint
 }
+
+output "db_migration_task_definition_family" {
+  value = aws_ecs_task_definition.migrate.family
+}
+
+output "db_migration_security_group_id" {
+  value = aws_security_group.db_migrate.id
+}
+
+output "db_migration_log_group" {
+  value = aws_cloudwatch_log_group.migrate.name
+}

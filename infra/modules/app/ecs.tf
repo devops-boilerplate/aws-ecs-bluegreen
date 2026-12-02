@@ -52,6 +52,34 @@ resource "aws_ecs_task_definition" "app" {
           name  = "PORT"
           value = tostring(var.container_port)
         },
+        {
+          name  = "AWS_REGION"
+          value = local.region
+        },
+        {
+          name  = "DB_HOST"
+          value = aws_db_proxy.db.endpoint
+        },
+        {
+          name  = "DB_PORT"
+          value = tostring(var.db_port)
+        },
+        {
+          name  = "DB_NAME"
+          value = var.db_name
+        },
+        {
+          name  = "DB_USER"
+          value = var.db_app_username
+        },
+        {
+          name  = "DB_IAM_AUTH"
+          value = "true"
+        },
+        {
+          name  = "DB_SSL"
+          value = "true"
+        },
       ]
 
       # PID 1 reaping and clean SIGTERM delivery to the Node process.
