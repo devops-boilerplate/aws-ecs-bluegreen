@@ -73,7 +73,7 @@ resource "aws_iam_role_policy" "execution_logs" {
 }
 
 # ----------------------------------------------------------------------------
-# ECS task role (application permissions; intentionally empty for this app)
+# ECS task role (application permissions: Aurora IAM authentication)
 # ----------------------------------------------------------------------------
 resource "aws_iam_role" "task" {
   name = "${local.name_prefix}-ecs-task"
@@ -88,6 +88,20 @@ resource "aws_iam_role" "task" {
   })
 
   tags = local.tags
+}
+
+resource "aws_iam_role_policy" "app_db_connect" {
+  name = "aurora-iam"
+  role = aws_iam_role.task.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = "rds-db:connect"
+      Resource = "arn:${local.partition}:rds-db:${local.region}:${local.account_id}:dbuser:${element(split(":", aws_db_proxy.db.arn), 6)}/${var.db_app_username}"
+    }]
+  })
 }
 
 # ----------------------------------------------------------------------------

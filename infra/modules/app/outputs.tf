@@ -139,3 +139,7 @@ output "db_security_group_id" {
 output "db_resource_id" {
   value = aws_rds_cluster.db.cluster_resource_id
 }
+
+output "db_proxy_endpoint" {
+  value = aws_db_proxy.db.endpoint
+}

@@ -16,6 +16,103 @@ resource "aws_security_group" "db" {
   tags = merge(local.tags, { Name = "${local.name_prefix}-db-sg" })
 }
 
+resource "aws_security_group" "db_proxy" {
+  name        = "${local.name_prefix}-db-proxy-sg"
+  description = "RDS Proxy: app tasks in, Aurora out"
+  vpc_id      = aws_vpc.main.id
+
+  tags = merge(local.tags, { Name = "${local.name_prefix}-db-proxy-sg" })
+}
+
+resource "aws_security_group" "db_migrate" {
+  name        = "${local.name_prefix}-db-migrate-sg"
+  description = "Database migration task: direct Aurora access and Secrets Manager"
+  vpc_id      = aws_vpc.main.id
+
+  tags = merge(local.tags, { Name = "${local.name_prefix}-db-migrate-sg" })
+}
+
+resource "aws_vpc_security_group_ingress_rule" "db_from_proxy" {
+  security_group_id            = aws_security_group.db.id
+  description                  = "PostgreSQL from RDS Proxy"
+  referenced_security_group_id = aws_security_group.db_proxy.id
+  from_port                    = var.db_port
+  to_port                      = var.db_port
+  ip_protocol                  = "tcp"
+}
+
+resource "aws_vpc_security_group_ingress_rule" "db_from_migrate" {
+  security_group_id            = aws_security_group.db.id
+  description                  = "PostgreSQL from the migration task"
+  referenced_security_group_id = aws_security_group.db_migrate.id
+  from_port                    = var.db_port
+  to_port                      = var.db_port
+  ip_protocol                  = "tcp"
+}
+
+resource "aws_vpc_security_group_ingress_rule" "proxy_from_app" {
+  security_group_id            = aws_security_group.db_proxy.id
+  description                  = "PostgreSQL from application tasks"
+  referenced_security_group_id = aws_security_group.ecs_tasks.id
+  from_port                    = var.db_port
+  to_port                      = var.db_port
+  ip_protocol                  = "tcp"
+}
+
+resource "aws_vpc_security_group_egress_rule" "app_to_proxy" {
+  security_group_id            = aws_security_group.ecs_tasks.id
+  description                  = "PostgreSQL to RDS Proxy"
+  referenced_security_group_id = aws_security_group.db_proxy.id
+  from_port                    = var.db_port
+  to_port                      = var.db_port
+  ip_protocol                  = "tcp"
+}
+
+resource "aws_vpc_security_group_egress_rule" "proxy_to_db" {
+  security_group_id            = aws_security_group.db_proxy.id
+  description                  = "PostgreSQL to Aurora"
+  referenced_security_group_id = aws_security_group.db.id
+  from_port                    = var.db_port
+  to_port                      = var.db_port
+  ip_protocol                  = "tcp"
+}
+
+resource "aws_vpc_security_group_egress_rule" "migrate_to_db" {
+  security_group_id            = aws_security_group.db_migrate.id
+  description                  = "PostgreSQL to Aurora"
+  referenced_security_group_id = aws_security_group.db.id
+  from_port                    = var.db_port
+  to_port                      = var.db_port
+  ip_protocol                  = "tcp"
+}
+
+resource "aws_vpc_security_group_egress_rule" "migrate_https" {
+  security_group_id = aws_security_group.db_migrate.id
+  description       = "HTTPS to Secrets Manager"
+  cidr_ipv4         = "0.0.0.0/0"
+  from_port         = 443
+  to_port           = 443
+  ip_protocol       = "tcp"
+}
+
+resource "aws_vpc_security_group_egress_rule" "migrate_dns_udp" {
+  security_group_id = aws_security_group.db_migrate.id
+  description       = "DNS"
+  cidr_ipv4         = "0.0.0.0/0"
+  from_port         = 53
+  to_port           = 53
+  ip_protocol       = "udp"
+}
+
+resource "aws_vpc_security_group_egress_rule" "migrate_dns_tcp" {
+  security_group_id = aws_security_group.db_migrate.id
+  description       = "DNS over TCP"
+  cidr_ipv4         = "0.0.0.0/0"
+  from_port         = 53
+  to_port           = 53
+  ip_protocol       = "tcp"
+}
+
 resource "aws_rds_cluster_parameter_group" "db" {
   name   = "${local.name_prefix}-db"
   family = "aurora-postgresql17"
@@ -80,4 +177,66 @@ resource "aws_rds_cluster_instance" "db" {
   publicly_accessible                   = false
 
   tags = merge(local.tags, { Name = "${local.name_prefix}-${count.index + 1}" })
+}
+
+# ----------------------------------------------------------------------------
+# RDS Proxy: end-to-end IAM authentication
+# ----------------------------------------------------------------------------
+resource "aws_iam_role" "db_proxy" {
+  name = "${local.name_prefix}-db-proxy"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "rds.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+
+  tags = local.tags
+}
+
+resource "aws_iam_role_policy" "db_proxy" {
+  name = "connect"
+  role = aws_iam_role.db_proxy.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = "rds-db:connect"
+      Resource = "arn:${local.partition}:rds-db:${local.region}:${local.account_id}:dbuser:${aws_rds_cluster.db.cluster_resource_id}/${var.db_app_username}"
+    }]
+  })
+}
+
+resource "aws_db_proxy" "db" {
+  name                   = local.name_prefix
+  engine_family          = "POSTGRESQL"
+  role_arn               = aws_iam_role.db_proxy.arn
+  default_auth_scheme    = "IAM_AUTH"
+  require_tls            = true
+  idle_client_timeout    = 1800
+  debug_logging          = false
+  vpc_subnet_ids         = aws_subnet.private[*].id
+  vpc_security_group_ids = [aws_security_group.db_proxy.id]
+
+  tags = merge(local.tags, { Name = local.name_prefix })
+}
+
+resource "aws_db_proxy_default_target_group" "db" {
+  db_proxy_name = aws_db_proxy.db.name
+
+  connection_pool_config {
+    max_connections_percent      = 100
+    max_idle_connections_percent = 50
+    connection_borrow_timeout    = 120
+  }
+}
+
+resource "aws_db_proxy_target" "db" {
+  db_proxy_name         = aws_db_proxy.db.name
+  target_group_name     = aws_db_proxy_default_target_group.db.name
+  db_cluster_identifier = aws_rds_cluster.db.cluster_identifier
 }
