@@ -261,10 +261,10 @@ locals {
       threshold  = 80
       comparison = "GreaterThanThreshold"
     }
-    free_storage = {
-      metric     = "FreeLocalStorage"
-      threshold  = 5 * 1024 * 1024 * 1024
-      comparison = "LessThanThreshold"
+    volume_bytes_used = {
+      metric     = "VolumeBytesUsed"
+      threshold  = 100 * 1024 * 1024 * 1024
+      comparison = "GreaterThanThreshold"
     }
   }
 
@@ -378,6 +378,22 @@ resource "aws_cloudwatch_dashboard" "db" {
           stat   = "Average"
           metrics = [
             ["AWS/RDS", "DatabaseConnectionsBorrowLatency", "DBProxyName", aws_db_proxy.db.name],
+          ]
+        }
+      },
+      {
+        type   = "metric"
+        x      = 12
+        y      = 6
+        width  = 12
+        height = 6
+        properties = {
+          title  = "Aurora storage used"
+          region = local.region
+          period = 300
+          stat   = "Average"
+          metrics = [
+            ["AWS/RDS", "VolumeBytesUsed", "DBClusterIdentifier", aws_rds_cluster.db.cluster_identifier],
           ]
         }
       },
