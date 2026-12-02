@@ -2,7 +2,8 @@
 
 L'infrastructure de `aws-ecs-bluegreen` est décrite avec Terraform dans ce
 répertoire. Elle crée un environnement complet et isolé par valeur de
-`environment` : réseau, ALB, ECR, ECS Fargate, CodeDeploy, IAM et monitoring.
+`environment` : réseau, ALB, ECR, ECS Fargate, Aurora PostgreSQL Serverless v2,
+RDS Proxy, CodeDeploy, IAM et monitoring.
 
 ## Arborescence
 
@@ -16,6 +17,7 @@ infra/
 ├── modules/app/          # module applicatif réutilisable
 │   ├── alb.tf            # ALB, deux target groups, listeners prod/test, logs
 │   ├── codedeploy.tf     # application et deployment group blue/green
+│   ├── db.tf             # Aurora, RDS Proxy, tâche de migration, alarmes DB
 │   ├── ecr.tf            # dépôt immuable, scan, cycle de vie
 │   ├── ecs.tf            # cluster, task definition, service, autoscaling
 │   ├── iam.tf            # rôles ECS, CodeDeploy, GitHub Actions
@@ -81,6 +83,9 @@ différents et deux clés de state distinctes :
 | Logs | 30 jours | 90 jours |
 | Protection ALB | non | oui |
 | Suppression ECR avec images | autorisée | refusée |
+| Instances Aurora | 1 writer | writer + reader |
+| Capacité Aurora | 0,5 à 2 ACU | 0,5 à 4 ACU |
+| RDS Proxy | oui, `IAM_AUTH` | oui, `IAM_AUTH` |
 
 Les backends S3 sont écrits en dur dans `infra/live/<env>/versions.tf` :
 
@@ -96,15 +101,17 @@ backend "s3" {
 
 Si le compte ou le bucket change, mettre à jour les deux fichiers `versions.tf`.
 
-## Premier apply et activation de la CI
+## Bootstrap d'un environnement et activation de la CI
 
-L'ordre est important : le premier apply crée les rôles OIDC que la CI assume
-ensuite. Pour chaque environnement :
+L'ordre est important : **apply → setup script → tag** (ou fusion sur `main`
+pour `dev`). Le premier apply crée les rôles OIDC que la CI assume ensuite,
+ainsi que les sorties Aurora, proxy et migration que le script publie.
 
 1. appliquer l'environnement en local ;
 2. lancer `scripts/setup-github-env.sh <env>` pour créer l'environnement GitHub,
-   les 12 variables d'environnement et les variables de dépôt ;
-3. laisser la CI prendre le relais.
+   les 14 variables d'environnement et les variables de dépôt ;
+3. laisser la CI prendre le relais : fusion sur `main` pour `dev`, tag
+   `vX.Y.Z` pour `prod`.
 
 ```bash
 cd infra/live/dev
@@ -120,10 +127,27 @@ cd ../../..
 AWS_PROFILE=dev-admin ./scripts/setup-github-env.sh dev
 ```
 
-Pour `prod`, remplacer `dev` par `prod` et `dev.tfvars` par `prod.tfvars`.
+Pour `prod`, remplacer `dev` par `prod` et `dev.tfvars` par `prod.tfvars`, puis
+pousser un tag après le setup :
 
-Après le premier apply, la CI produit le plan prod sur tag, l'applique après
-approbation, puis déploie. Sur `main`, elle applique `dev` avant de déployer.
+```bash
+cd infra/live/prod
+terraform init
+terraform plan -var-file=prod.tfvars -out=prod.tfplan
+terraform apply prod.tfplan
+cd ../../..
+
+AWS_PROFILE=dev-admin ./scripts/setup-github-env.sh prod
+
+git tag -a v2.2.0 -m "v2.2.0"
+git push origin v2.2.0
+```
+
+Après le premier apply, la CI prend le relais. Sur `main`, elle applique `dev`,
+exécute la migration, puis déploie. Sur un tag, elle produit le plan prod,
+attend l'approbation de l'environnement GitHub `prod`, applique ce plan exact,
+exécute la migration, puis déploie en canary. Le premier apply reste manuel,
+car les rôles OIDC n'existent pas avant lui.
 
 Commandes utiles ensuite :
 
@@ -169,6 +193,16 @@ Les variables sont définies dans `infra/modules/app/variables.tf`.
 | `blue_termination_wait_minutes` | délai avant suppression de l'ancien task set | `0` |
 | `enable_deletion_protection` | protection de l'ALB | `false` |
 | `ecr_force_delete` | suppression de l'ECR avec images | `false` |
+| `db_engine_version` | version d'Aurora PostgreSQL | `17.11` |
+| `db_min_acu` / `db_max_acu` | capacité Serverless v2 | `0.5` / `2` |
+| `db_instance_count` | nombre d'instances Aurora | `1` |
+| `db_backup_retention_days` | rétention des sauvegardes | `7` |
+| `db_deletion_protection` | protection contre la suppression du cluster | `false` |
+| `db_skip_final_snapshot` | snapshot final à la suppression | `true` |
+| `db_name` | nom de la base applicative | `app` |
+| `db_master_username` | utilisateur master Aurora | `appadmin` |
+| `db_app_username` | rôle applicatif en IAM auth | `app` |
+| `db_port` | port PostgreSQL | `5432` |
 | `alarm_emails` | abonnements email SNS | `[]` |
 | `alarm_5xx_threshold` | seuil 5xx par minute | `5` |
 | `alarm_latency_p95_seconds` | seuil p95 | `1` |
@@ -183,15 +217,24 @@ Les fichiers `dev.tfvars` et `prod.tfvars` ne contiennent que `aws_region` et
 
 ## Sorties
 
-Chaque environnement expose les sorties utilisées par
-`scripts/setup-github-env.sh` :
+Chaque environnement expose les sorties du module, notamment :
 
 - `aws_region`, `alb_name`, `alb_dns_name` ;
 - `ecr_repository_name`, `ecs_cluster_name`, `ecs_service_name` ;
 - `task_definition_family`, `codedeploy_application`,
   `codedeploy_deployment_group` ;
 - `github_app_role_arn`, `github_terraform_role_arn`, `github_plan_role_arn` ;
-- `container_name`, `container_port`.
+- `container_name`, `container_port` ;
+- `db_cluster_identifier`, `db_cluster_endpoint`, `db_reader_endpoint`,
+  `db_port`, `db_name` ;
+- `db_master_secret_arn`, `db_security_group_id`, `db_resource_id` ;
+- `db_proxy_endpoint` ;
+- `db_migration_task_definition_family`, `db_migration_security_group_id`,
+  `db_migration_log_group`.
+
+`scripts/setup-github-env.sh` publie `db_migration_task_definition_family` et
+`db_migration_security_group_id` dans les variables GitHub
+`DB_MIGRATION_TASK_DEFINITION` et `DB_MIGRATION_SECURITY_GROUP`.
 
 Exemple :
 
@@ -205,8 +248,15 @@ Chaque environnement crée :
 
 - `aws-ecs-bluegreen-<env>-ecs-execution` : récupération de l'image et
   écriture des logs ;
-- `aws-ecs-bluegreen-<env>-ecs-task` : rôle applicatif, volontairement vide ;
+- `aws-ecs-bluegreen-<env>-ecs-task` : rôle applicatif avec `rds-db:connect`
+  sur le proxy pour l'utilisateur `app` ;
 - `aws-ecs-bluegreen-<env>-codedeploy` : rôle de service CodeDeploy ;
+- `aws-ecs-bluegreen-<env>-db-proxy` : rôle du RDS Proxy, avec
+  `rds-db:connect` sur le cluster pour `app` ;
+- `aws-ecs-bluegreen-<env>-migrate-execution` : récupération de l'image,
+  écriture des logs et lecture du secret master ;
+- `aws-ecs-bluegreen-<env>-migrate-task` : rôle de la tâche de migration,
+  volontairement vide ;
 - `aws-ecs-bluegreen-<env>-gha-app` : rôle GitHub Actions de déploiement ;
 - `aws-ecs-bluegreen-<env>-gha-terraform` : rôle GitHub Actions Terraform ;
 - `aws-ecs-bluegreen-<env>-gha-plan` : rôle GitHub Actions de plan read-only.
@@ -220,8 +270,73 @@ Le rôle de plan peut uniquement lire le state et les métadonnées du bucket,
 écrire et supprimer l'objet de verrou `terraform.tfstate.tflock`, et appeler les
 API de description en lecture seule. Il ne peut pas modifier l'infrastructure.
 
-Le rôle applicatif ne peut transmettre que les rôles d'exécution et de tâche à
-`ecs-tasks.amazonaws.com`.
+Le rôle GitHub de déploiement ne peut transmettre que les rôles d'exécution et
+de tâche de l'application et de la migration à `ecs-tasks.amazonaws.com`.
+
+## Aurora, RDS Proxy et migrations
+
+### Cluster Aurora
+
+- Moteur `aurora-postgresql` en mode `provisioned` avec Serverless v2, version
+  épinglée par `db_engine_version` (`17.11` par défaut).
+- `dev` : un writer, 0,5 à 2 ACU. `prod` : un writer et un reader, 0,5 à 4 ACU.
+  Les instances sont réparties sur deux zones et `promotion_tier` suit l'index.
+- Base `app`, utilisateur master `appadmin`. Le mot de passe master est géré par
+  RDS (`manage_master_user_password = true`) et stocké dans un secret
+  Secrets Manager créé par le service. Terraform n'écrit aucun mot de passe.
+- Stockage chiffré avec une clé AWS-managed, sauvegardes 7 jours, copie des
+  tags, logs PostgreSQL exportés dans CloudWatch.
+- Performance Insights activé avec 7 jours de rétention ; instances non
+  publiques.
+- Groupe de paramètres `aurora-postgresql17` avec `rds.force_ssl = 1`.
+- Pour le test : `db_deletion_protection = false` et
+  `db_skip_final_snapshot = true` dans les deux environnements.
+
+### RDS Proxy
+
+- Proxy `<app>-<env>` dans les sous-réseaux privés, `engine_family =
+  POSTGRESQL`, `default_auth_scheme = IAM_AUTH`, `require_tls = true`.
+- Target group par défaut avec 100 % de connexions maximum, 50 % de connexions
+  inactives et un borrow timeout de 120 secondes.
+- Le rôle `<app>-<env>-db-proxy` porte `rds-db:connect` sur la ressource du
+  cluster pour l'utilisateur `app`. Le task role de l'application porte
+  `rds-db:connect` sur la ressource du proxy pour le même utilisateur.
+- L'application utilise l'endpoint du proxy ; elle ne connaît jamais l'endpoint
+  du writer. Le proxy route vers le writer et survit au failover.
+- Aucun endpoint read-only : le reader de `prod` sert au failover, pas au read
+  scaling.
+
+### Chaîne de security groups
+
+```text
+ALB SG --8080--> ecs_tasks SG --5432--> proxy SG --5432--> db SG
+migrate SG --5432--> db SG
+migrate SG --443/53--> internet (Secrets Manager, DNS)
+ecs_tasks SG --443/53--> internet (AWS APIs, DNS)
+```
+
+- `db SG` n'accepte PostgreSQL que depuis `proxy SG` et `migrate SG`.
+- `proxy SG` n'accepte PostgreSQL que depuis `ecs_tasks SG`, et ne sort que
+  vers `db SG`.
+- `migrate SG` n'est attaché qu'à la tâche one-off de migration.
+
+### Tâche de migration
+
+Le module crée une task definition `<app>-<env>-migrate`, avec la même image que
+l'application et la commande `node dist/db/migrate.js` :
+
+- elle se connecte directement au writer Aurora, avec `migrate SG` ;
+- `MIGRATION_DB_USER` et `MIGRATION_DB_PASSWORD` viennent du secret master
+  RDS-managed ; le rôle d'exécution de migration peut le lire ;
+- `ENSURE_APP_ROLE=true` crée le rôle `app`, accorde `rds_iam`, `CONNECT`,
+  `USAGE` sur le schéma et les droits DML ;
+- `pg_advisory_lock` sérialise deux migrations concurrentes ;
+- les logs partent dans `/ecs/<app>-<env>-migrate`.
+
+La task definition initiale pointe vers l'image `:<image_tag>` (par défaut
+`bootstrap`). `deploy-env.yml` la récupère, remplace l'image par le digest
+déployé, enregistre une révision, lance `ecs:run-task`, attend l'arrêt et exige
+un code de sortie nul avant de toucher à la task definition applicative.
 
 ## CodeDeploy et ECS
 
@@ -255,13 +370,20 @@ Le rôle applicatif ne peut transmettre que les rôles d'exécution et de tâche
 Chaque environnement crée :
 
 - un sujet SNS `<app>-<env>-alarms` ;
-- cinq alarmes : 5xx ALB, 5xx cible, latence p95, unhealthy blue, unhealthy
-  green ;
+- cinq alarmes ALB/target groups : 5xx ALB, 5xx cible, latence p95, unhealthy
+  blue, unhealthy green ;
 - une alarme CPU sur le service ECS ;
-- un dashboard `<app>-<env>-overview`.
+- trois alarmes sur le writer Aurora : `CPUUtilization`, `ACUUtilization` et
+  `DatabaseConnections` ;
+- une alarme cluster `VolumeBytesUsed` ;
+- trois alarmes proxy : `ClientConnections`, `DatabaseConnections` et
+  `DatabaseConnectionsBorrowLatency` (seuil 1 seconde) ;
+- deux dashboards : `<app>-<env>-overview` et `<app>-<env>-db`.
 
-Les cinq alarmes ALB/target groups sont branchées au deployment group CodeDeploy.
-Pour recevoir les notifications, renseigner `alarm_emails` puis appliquer :
+Les cinq alarmes ALB/target groups sont branchées au deployment group
+CodeDeploy. Les alarmes Aurora et proxy publient sur le même sujet SNS mais ne
+déclenchent pas de rollback CodeDeploy. Pour recevoir les notifications,
+renseigner `alarm_emails` puis appliquer :
 
 ```hcl
 alarm_emails = ["ops@example.com"]
@@ -269,7 +391,46 @@ alarm_emails = ["ops@example.com"]
 
 L'abonnement doit être confirmé par email avant de recevoir les notifications.
 
+## Failover manuel
+
+En `dev`, le cluster n'a qu'un writer. Le failover forcé le redémarre ; le proxy
+réachemine les nouvelles connexions et `/health` reste disponible. `/ready`
+peut renvoyer `503` pendant la reprise.
+
+```bash
+export AWS_PROFILE=dev-admin
+aws rds reboot-db-instance \
+  --db-instance-identifier aws-ecs-bluegreen-dev-1 \
+  --force-failover
+
+ALB=$(terraform -chdir=infra/live/dev output -raw alb_dns_name)
+# attendre 60 à 90 secondes
+sleep 90
+curl -fsS "http://${ALB}/ready"
+./scripts/smoke-test.sh "http://${ALB}"
+```
+
+Attendu : `/ready` revient à `ready` sans redéploiement, puis le smoke test
+passe. En `prod`, le writer est `<app>-<env>-1` et le reader `<app>-<env>-2` :
+la même commande force la promotion du reader. Si la reprise dépasse quelques
+minutes, consulter `aws rds describe-events`, la cible du proxy
+(`aws rds describe-db-proxy-targets --db-proxy-name <app>-<env>`) et les logs de
+l'application avant toute autre action.
+
 ## Destruction
+
+Les deux environnements de test sont configurés avec
+`db_deletion_protection = false` et `db_skip_final_snapshot = true`. Le cluster
+Aurora est donc détruit sans snapshot final. Un `terraform destroy` supprime,
+dans l'ordre des dépendances :
+
+- le service ECS et désenregistre les task definitions applicative et
+  `db-migrate` ;
+- l'application CodeDeploy et le deployment group ;
+- la cible, le target group par défaut et le RDS Proxy ;
+- les instances Aurora, le cluster, le groupe de paramètres et le DB subnet
+  group ;
+- les security groups, les rôles IAM et les logs CloudWatch.
 
 ### `dev`
 
@@ -279,8 +440,8 @@ terraform destroy -var-file=dev.tfvars
 ```
 
 `ecr_force_delete = true` pour `dev`, le dépôt ECR peut donc être supprimé avec
-ses images. La suppression du service ECS et du deployment group peut prendre
-plusieurs minutes.
+ses images. La suppression du service ECS, du proxy et du deployment group peut
+prendre plusieurs minutes.
 
 ### `prod`
 
@@ -304,12 +465,27 @@ détruire volontairement `prod` :
 
 4. Remettre les valeurs de production si l'environnement est recréé.
 
+Le secret master est géré par RDS et suit le cycle de vie du cluster. Après la
+destruction, vérifier qu'aucun secret `rds!` ne subsiste :
+
+```bash
+aws secretsmanager list-secrets --include-planned-deletion \
+  --query "SecretList[?starts_with(Name, 'rds!')].[Name,DeletedDate]" \
+  --output table
+```
+
+Supprimer un éventuel secret orphelin avec
+`aws secretsmanager delete-secret --secret-id <arn> --force-delete-without-recovery`,
+après avoir confirmé qu'il appartenait bien au cluster détruit.
+
 Ne pas détruire `infra/bootstrap` sans avoir supprimé les environnements : le
 bucket contient leur state. La suppression d'un bucket versionné exige de
-supprimer toutes les versions des objets.
+supprimer toutes les versions des objets. Le bucket de state et le fournisseur
+OIDC GitHub sont conservés après la destruction des environnements de test.
 
-Un `destroy` complet supprime les rôles OIDC ; il faut refaire le premier apply
-local, puis `scripts/setup-github-env.sh <env>`, avant de réutiliser la CI.
+Un `destroy` complet de `infra/bootstrap` supprime aussi les rôles OIDC ; il faut
+alors refaire le premier apply local, puis `scripts/setup-github-env.sh <env>`,
+avant de réutiliser la CI.
 
 ## Dépannage
 
@@ -322,10 +498,18 @@ local, puis `scripts/setup-github-env.sh <env>`, avant de réutiliser la CI.
 | `RepositoryNotEmptyException` | vider l'ECR ou passer `ecr_force_delete = true` |
 | `InvalidParameterException` sur CodeDeploy | vérifier que les deux target groups existent et que les listeners 80 et 8080 pointent vers le target group primaire |
 | Les tâches ne démarrent pas | vérifier les subnets privés, le NAT gateway, le rôle d'exécution et les logs CloudWatch |
+| `db-migrate` sort avec un code non nul | lire `/ecs/<app>-<env>-migrate`, vérifier le secret master, `migrate SG` et la connectivité au writer |
+| `/ready` renvoie 503 | vérifier `/health`, les logs de l'app, la cible du proxy et `rds-db:connect` sur le proxy et le cluster |
+| `Database schema drift` en échec | lancer `npm run db:generate`, committer `drizzle/` et relancer la CI |
+| Le failover ne rend pas `/ready` | consulter `aws rds describe-events` et `aws rds describe-db-proxy-targets` |
 
 ## Coûts
 
-Les principaux postes sont le NAT gateway, l'ALB, les tâches Fargate, le stockage
-ECR et les logs CloudWatch. `dev` et `prod` sont deux stacks distinctes : détruire
-`dev` lorsqu'il n'est pas utilisé réduit la facture, au prix d'un recréation
+Les principaux postes sont le NAT gateway, l'ALB, les tâches Fargate, Aurora
+Serverless v2 (0,5 ACU minimum par instance), le RDS Proxy, le stockage ECR et
+les logs CloudWatch. `dev` et `prod` sont deux stacks distinctes : détruire
+`dev` lorsqu'il n'est pas utilisé réduit la facture, au prix d'une recréation
 complète et d'un nouveau premier déploiement.
+
+Coût estimé de l'ensemble : environ 150-170 $/mois tant que `dev` et `prod`
+tournent.
