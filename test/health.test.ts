@@ -49,6 +49,36 @@ test("GET /ready returns ready when the readiness check passes", async () => {
   assert.equal(response.json().status, "ready");
 });
 
+test("GET /ready returns 503 when the readiness check fails", async () => {
+  const instance = buildApp({
+    version: "test",
+    startedAt: Date.now(),
+    readiness: async () => {
+      throw new Error("database unavailable");
+    },
+    itemsRepository: {
+      async list() {
+        return [];
+      },
+      async get() {
+        return null;
+      },
+      async create() {
+        throw new Error("not used");
+      },
+      async delete() {
+        return false;
+      },
+    },
+    logger: false,
+  });
+
+  const response = await instance.inject({ method: "GET", url: "/ready" });
+
+  assert.equal(response.statusCode, 503);
+  assert.equal(response.json().status, "not_ready");
+});
+
 test("GET / returns the greeting", async () => {
   const response = await app().inject({ method: "GET", url: "/" });
 

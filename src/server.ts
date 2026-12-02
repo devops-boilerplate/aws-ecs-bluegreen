@@ -1,44 +1,25 @@
 import { buildApp } from "./app.js";
 import { loadConfig } from "./config.js";
-import type { ItemsRepository } from "./items/repository.js";
+import { createDb, createPool } from "./db/client.js";
+import { createItemsRepository } from "./items/repository.js";
 
 const config = loadConfig();
-
-const temporaryRepository: ItemsRepository = {
-  async list() {
-    return [];
-  },
-  async get() {
-    return null;
-  },
-  async create() {
-    throw new Error("database not configured");
-  },
-  async delete() {
-    return false;
-  },
-};
+const pool = createPool(config.database);
+const repository = createItemsRepository(createDb(pool));
 
 const app = buildApp({
   version: config.version,
   startedAt: Date.now(),
-  readiness: async () => {},
-  itemsRepository: temporaryRepository,
+  readiness: async () => {
+    await pool.query("SELECT 1");
+  },
+  itemsRepository: repository,
 });
 
 const shutdown = async (signal: string): Promise<void> => {
   app.log.info({ signal }, "shutdown");
-  const forceExit = setTimeout(() => process.exit(1), 10_000);
-  forceExit.unref();
-
-  try {
-    await app.close();
-  } catch (error) {
-    app.log.error({ err: error }, "shutdown failed");
-    process.exit(1);
-  }
-
-  clearTimeout(forceExit);
+  await app.close();
+  await pool.end();
   process.exit(0);
 };
 

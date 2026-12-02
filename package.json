@@ -21,6 +21,7 @@
   },
   "license": "ISC",
   "dependencies": {
+    "@aws-sdk/rds-signer": "^3.1184.0",
     "@fastify/helmet": "^13.2.0",
     "drizzle-orm": "^0.45.4",
     "fastify": "^5.12.8",

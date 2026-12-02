@@ -20,6 +20,12 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm ci --omit=dev
 
+# ---- RDS CA bundle ----
+FROM node:24-alpine AS certs
+RUN apk add --no-cache curl
+RUN curl -fsSL https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem \
+      -o /global-bundle.pem
+
 # ---- Runtime stage ----
 FROM node:24-alpine AS runtime
 
@@ -48,6 +54,7 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY drizzle ./drizzle
+COPY --from=certs /global-bundle.pem ./certs/global-bundle.pem
 COPY package*.json ./
 
 USER appuser
