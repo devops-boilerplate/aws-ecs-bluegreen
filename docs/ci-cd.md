@@ -37,6 +37,9 @@ Principes :
   déclenche le build, l'apply exact de ce plan et le déploiement ;
 - CodeDeploy bascule le trafic entre deux target groups, via un listener de
   production et un listener de test, et peut annuler un déploiement sur alarme ;
+- les target groups ALB sondent `/ready` : le cutover n'a lieu que si la chaîne
+  app → proxy → Aurora répond ; le health check du conteneur ECS reste
+  `/health` (liveness) ;
 - une tâche `db-migrate` applique les migrations Drizzle avant le rollout, avec
   un échec bloquant avant CodeDeploy ;
 - l'application se connecte à Aurora via RDS Proxy en IAM auth ; aucun mot de
@@ -194,6 +197,11 @@ pendant un canary.
 - `GET /health` est la liveness : elle ne touche pas la base.
 - `GET /ready` exécute `SELECT 1` via le pool connecté au proxy et renvoie
   `503 {"status":"not_ready",...}` si la requête échoue.
+- Les target groups ALB `blue` et `green` sondent `/ready` avec un timeout de
+  10 secondes, un intervalle de 30 secondes, 2 succès pour passer sain et
+  3 échecs pour passer malsain. CodeDeploy ne bascule donc le trafic que vers
+  une cible capable d'atteindre Aurora via le proxy. Le health check du
+  conteneur ECS reste `/health` (liveness).
 - Le smoke test post-déploiement vérifie `/health`, `/ready` et `/`. Un `/ready`
   en échec pointe vers la chaîne app → proxy → Aurora : security groups,
   migration, rôle `app`, token IAM ou disponibilité de la base.

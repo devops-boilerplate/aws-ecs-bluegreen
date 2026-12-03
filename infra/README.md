@@ -347,6 +347,10 @@ un code de sortie nul avant de toucher à la task definition applicative.
 - Le service ECS est créé avec `deployment_controller = CODE_DEPLOY`.
 - Le listener de production (port 80) et le listener de test (port 8080)
   pointent initialement vers le target group `blue`.
+- Les target groups `blue` et `green` sondent `/ready` (timeout 10 s,
+  intervalle 30 s, 2 succès / 3 échecs, matcher 200) : CodeDeploy ne bascule le
+  trafic que vers une cible capable d'atteindre Aurora via le proxy. Le health
+  check du conteneur ECS reste `/health` (liveness).
 - CodeDeploy utilise la paire `blue`/`green`. Il bascule d'abord le listener de
   test vers le target group de remplacement, puis le listener de production.
   Les deux listeners doivent pointer vers le target group primaire au début du

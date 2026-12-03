@@ -122,7 +122,11 @@ migration SG --443/53--------------> internet (Secrets Manager, DNS)
   l'apply Terraform, avant la mise à jour de la task definition applicative.
 - `setup-github-env.sh` publie `DB_MIGRATION_TASK_DEFINITION` et
   `DB_MIGRATION_SECURITY_GROUP` au niveau de l'environnement.
-- Le smoke test vérifie `/ready`, donc la chaîne app → proxy → Aurora.
+- Les target groups ALB sondent `/ready` (timeout 10 s) : CodeDeploy ne bascule
+  le trafic que vers une cible capable d'atteindre Aurora via le proxy. Le
+  health check du conteneur ECS reste `/health` (liveness).
+- Le smoke test vérifie `/health`, `/ready` et `/`, dont `/ready` pour la chaîne
+  app → proxy → Aurora.
 
 ## Infrastructure Terraform
 

@@ -26,7 +26,7 @@
 ## Review Focus
 
 1. **Token IAM expiré sur une connexion longue** : une connexion `pg` existante reste authentifiée ; toute nouvelle connexion doit générer un token frais. Test : le pool appelle la fonction `password` à chaque nouvelle connexion (test unitaire avec un signer factice).
-2. **DB indisponible pendant un failover** : `/health` reste 200 (liveness), `/ready` renvoie 503, le smoke test réessaie et le proxy réachemine. Test : readiness qui rejette → 503.
+2. **DB indisponible pendant un failover** : `/health` reste 200 (liveness), `/ready` renvoie 503 ; les target groups ALB sondent `/ready`, donc CodeDeploy ne bascule pas vers une cible sans base, tandis que le health check du conteneur ECS reste `/health`. Le smoke test réessaie et le proxy réachemine. Test : readiness qui rejette → 503.
 3. **Migration appliquée pendant un canary** : l'ancienne version doit continuer à fonctionner avec le nouveau schéma. Test : la migration de la table `items` est strictement additive et la revue vérifie qu'aucune colonne utilisée par l'ancienne version n'est supprimée.
 4. **Entrées malformées** : UUID invalide, nom vide ou > 200, `limit` > 100, corps JSON trop gros → 400/413, jamais 500. Tests de routes.
 5. **Migrations concurrentes** : deux tâches de migration simultanées doivent se sérialiser sur `pg_advisory_lock`. Test : lancement de deux migrators contre le PostgreSQL local et vérification qu'aucune erreur de schéma n'apparaît.
@@ -3112,6 +3112,7 @@ Ajouter :
 
 - le flux de migration avant le rollout, en dev et en prod ;
 - l'auth IAM de bout en bout via RDS Proxy ;
+- le health check `/ready` des target groups ALB et `/health` du conteneur ECS ;
 - les routes `/ready` et le smoke test DB ;
 - le job CI `db` et le drift check Drizzle ;
 - la tâche ECS `db-migrate` et le secret master ;
@@ -3124,6 +3125,7 @@ Ajouter :
 
 - les nouvelles variables DB du module ;
 - les outputs DB, proxy et migration ;
+- le health check `/ready` des target groups ALB et `/health` du conteneur ECS ;
 - les ressources Aurora/RDS Proxy et la chaîne de security groups ;
 - la séquence de bootstrap : apply → setup script → tag ;
 - le failover manuel et la destruction.
