@@ -29,6 +29,9 @@ FROM node:24-alpine AS runtime
 
 ARG APP_VERSION=dev
 
+# The floating node:24-alpine tag can lag behind Alpine security patches.
+RUN apk upgrade --no-cache
+
 LABEL org.opencontainers.image.title="aws-ecs-bluegreen" \
       org.opencontainers.image.description="Stateful Node.js API on AWS ECS Fargate" \
       org.opencontainers.image.source="https://github.com/devops-boilerplate/aws-ecs-bluegreen" \
