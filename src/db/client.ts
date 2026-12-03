@@ -27,7 +27,10 @@ export function createPool(config: DatabaseConfig): Pool {
     max: 5,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 5_000,
-    statement_timeout: 5_000,
+    // RDS Proxy rejects the statement_timeout startup option with
+    // "0A000 Feature not supported". query_timeout is enforced client-side
+    // by pg and is never sent to the server.
+    query_timeout: 5_000,
     application_name: "aws-ecs-bluegreen",
   } as const;
 

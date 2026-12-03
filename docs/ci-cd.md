@@ -652,7 +652,7 @@ aws deploy stop-deployment \
 | `Database schema drift` en échec | le schéma Drizzle a changé sans migration commitée | lancer `npm run db:generate`, committer `drizzle/` et pousser |
 | `Database` en échec | migration ou test Drizzle cassé | lire le log du job, reproduire avec `DATABASE_URL=postgres://postgres:postgres@localhost:5433/app npm run test:db` sur PostgreSQL 17 local |
 | Tâche `db-migrate` en échec | secret master illisible, sécurité réseau ou SQL invalide | lire `/ecs/<cluster>-migrate` dans CloudWatch, vérifier le rôle d'exécution et le security group de migration |
-| `/ready` renvoie 503 | base, proxy, token IAM, migration ou security group | vérifier `/health`, les logs de l'app, `aws rds describe-db-proxies` et la cible du proxy |
+| `/ready` renvoie 503 | base, proxy, token IAM, migration ou security group | vérifier `/health`, les logs de l'app (`readiness check failed`), `aws rds describe-db-proxies` et la cible du proxy ; si l'erreur est `0A000 ... statement_timeout`, retirer cette option du pool et utiliser `query_timeout` (client-side) |
 | Failover plus long que prévu | reprise Aurora ou proxy | consulter `aws rds describe-events`, puis retester `/ready` sans redéployer |
 | `Unable to download artifact(s)` dans `Deploy prod` | artefact `tfplan-prod` expiré (7 jours) ou nom incorrect | relancer le run et approuver, ou créer un tag patch |
 | `Error acquiring the state lock` | verrou orphelin `terraform.tfstate.tflock` | vérifier qu'aucun job ne travaille sur le state, puis `terraform force-unlock <lock-id>` |
