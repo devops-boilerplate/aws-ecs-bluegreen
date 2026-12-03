@@ -46,6 +46,12 @@ module "app" {
   ecr_force_delete           = true
   enable_deletion_protection = false
 
+  db_instance_count      = 1
+  db_min_acu             = 0.5
+  db_max_acu             = 2
+  db_deletion_protection = false
+  db_skip_final_snapshot = true
+
   alarm_emails = var.alarm_emails
   tags         = local.tags
 }

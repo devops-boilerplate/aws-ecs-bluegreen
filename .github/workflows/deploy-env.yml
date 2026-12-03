@@ -43,7 +43,7 @@ jobs:
   deploy:
     name: Build and deploy (${{ inputs.environment }})
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 50
     environment: ${{ inputs.environment }}
     concurrency:
       group: deploy-${{ inputs.environment }}
@@ -59,6 +59,9 @@ jobs:
       ALB_NAME: ${{ vars.ALB_NAME }}
       CONTAINER_NAME: ${{ vars.CONTAINER_NAME }}
       CONTAINER_PORT: ${{ vars.CONTAINER_PORT }}
+      ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+      DB_MIGRATION_TASK_DEFINITION: ${{ vars.DB_MIGRATION_TASK_DEFINITION }}
+      DB_MIGRATION_SECURITY_GROUP: ${{ vars.DB_MIGRATION_SECURITY_GROUP }}
 
     outputs:
       image: ${{ steps.image.outputs.ref }}
@@ -253,6 +256,122 @@ jobs:
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Download the migration task definition
+        run: |
+          set -euo pipefail
+
+          : "${DB_MIGRATION_TASK_DEFINITION:?run scripts/setup-github-env.sh for this environment}"
+          : "${DB_MIGRATION_SECURITY_GROUP:?run scripts/setup-github-env.sh for this environment}"
+
+          aws ecs describe-task-definition \
+            --task-definition "$DB_MIGRATION_TASK_DEFINITION" \
+            --query taskDefinition \
+            --output json > migration-task-definition.json
+
+      - name: Render the new image into the migration task definition
+        id: render-migration
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: migration-task-definition.json
+          container-name: migrate
+          image: ${{ steps.image.outputs.ref }}@${{ steps.platform.outputs.digest }}
+
+      - name: Apply the database migrations
+        env:
+          RENDERED: ${{ steps.render-migration.outputs.task-definition }}
+        run: |
+          set -euo pipefail
+
+          jq 'del(
+            .taskDefinitionArn,
+            .revision,
+            .status,
+            .requiresAttributes,
+            .compatibilities,
+            .registeredAt,
+            .registeredBy,
+            .deregisteredAt
+          )' "$RENDERED" > register-migration.json
+
+          MIGRATION_TASK_ARN=$(aws ecs register-task-definition \
+            --cli-input-json file://register-migration.json \
+            --query 'taskDefinition.taskDefinitionArn' \
+            --output text)
+          echo "Registered ${MIGRATION_TASK_ARN}"
+
+          SUBNETS=$(aws ecs describe-services \
+            --cluster "$ECS_CLUSTER" \
+            --services "$ECS_SERVICE" \
+            --query 'services[0].networkConfiguration.awsvpcConfiguration.subnets' \
+            --output text | tr '\t' ',')
+
+          NETWORK_CONFIG="awsvpcConfiguration={subnets=[${SUBNETS}],securityGroups=[${DB_MIGRATION_SECURITY_GROUP}],assignPublicIp=DISABLED}"
+
+          TASK_ARN=$(aws ecs run-task \
+            --cluster "$ECS_CLUSTER" \
+            --task-definition "$MIGRATION_TASK_ARN" \
+            --launch-type FARGATE \
+            --network-configuration "$NETWORK_CONFIG" \
+            --started-by "github-actions-migrate" \
+            --query 'tasks[0].taskArn' \
+            --output text)
+          echo "Migration task ${TASK_ARN}"
+
+          aws ecs wait tasks-stopped --cluster "$ECS_CLUSTER" --tasks "$TASK_ARN"
+
+          EXIT_CODE=$(aws ecs describe-tasks \
+            --cluster "$ECS_CLUSTER" \
+            --tasks "$TASK_ARN" \
+            --query 'tasks[0].containers[0].exitCode' \
+            --output text)
+          echo "Migration exit code: ${EXIT_CODE}"
+
+          if [[ "$EXIT_CODE" != "0" ]]; then
+            echo "::error::Database migration failed with exit code ${EXIT_CODE}."
+            STREAM=$(aws logs describe-log-streams \
+              --log-group-name "/ecs/${ECS_CLUSTER}-migrate" \
+              --order-by LastEventTime \
+              --descending \
+              --max-items 1 \
+              --query 'logStreams[0].logStreamName' \
+              --output text 2>/dev/null || true)
+            if [[ -n "$STREAM" && "$STREAM" != "None" ]]; then
+              aws logs get-log-events \
+                --log-group-name "/ecs/${ECS_CLUSTER}-migrate" \
+                --log-stream-name "$STREAM" \
+                --limit 100 \
+                --query 'events[].message' \
+                --output text || true
+            fi
+            exit 1
+          fi
+
+          echo "Database migrations applied."
+
+      - name: Ensure the bootstrap image tag exists
+        run: |
+          set -euo pipefail
+          if aws ecr describe-images \
+            --repository-name "$ECR_REPOSITORY" \
+            --image-ids imageTag=bootstrap >/dev/null 2>&1; then
+            echo "bootstrap tag already exists"
+            exit 0
+          fi
+          MANIFEST=$(aws ecr batch-get-image \
+            --repository-name "$ECR_REPOSITORY" \
+            --image-ids imageTag="${{ inputs.image_tag }}" \
+            --query 'images[0].imageManifest' \
+            --output text)
+          if [ -z "$MANIFEST" ] || [ "$MANIFEST" = "None" ]; then
+            echo "::error::Unable to read the image manifest for tag ${{ inputs.image_tag }}."
+            exit 1
+          fi
+          aws ecr put-image \
+            --repository-name "$ECR_REPOSITORY" \
+            --image-tag bootstrap \
+            --image-manifest "$MANIFEST" >/dev/null
+          echo "bootstrap tag created"
 
       - name: Download the current task definition
         run: |

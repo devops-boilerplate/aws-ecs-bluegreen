@@ -24,8 +24,13 @@ locals {
     "iam:ListAttachedRolePolicies",
     "iam:ListRolePolicies",
     "iam:ListRoleTags",
+    "kms:DescribeKey",
+    "kms:ListAliases",
     "logs:Describe*",
     "logs:ListTagsForResource",
+    "rds:Describe*",
+    "rds:ListTagsForResource",
+    "secretsmanager:DescribeSecret",
     "sns:Get*",
     "sns:List*",
     "sts:GetCallerIdentity",
@@ -73,7 +78,7 @@ resource "aws_iam_role_policy" "execution_logs" {
 }
 
 # ----------------------------------------------------------------------------
-# ECS task role (application permissions; intentionally empty for this app)
+# ECS task role (application permissions: Aurora IAM authentication)
 # ----------------------------------------------------------------------------
 resource "aws_iam_role" "task" {
   name = "${local.name_prefix}-ecs-task"
@@ -88,6 +93,20 @@ resource "aws_iam_role" "task" {
   })
 
   tags = local.tags
+}
+
+resource "aws_iam_role_policy" "app_db_connect" {
+  name = "aurora-iam"
+  role = aws_iam_role.task.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = "rds-db:connect"
+      Resource = "arn:${local.partition}:rds-db:${local.region}:${local.account_id}:dbuser:${element(split(":", aws_db_proxy.db.arn), 6)}/${var.db_app_username}"
+    }]
+  })
 }
 
 # ----------------------------------------------------------------------------
@@ -182,7 +201,10 @@ resource "aws_iam_role_policy" "gha_app" {
           "ecs:RegisterTaskDefinition",
           "ecs:TagResource",
         ]
-        Resource = "arn:${local.partition}:ecs:${local.region}:${local.account_id}:task-definition/${local.name_prefix}:*"
+        Resource = [
+          "arn:${local.partition}:ecs:${local.region}:${local.account_id}:task-definition/${local.name_prefix}:*",
+          "arn:${local.partition}:ecs:${local.region}:${local.account_id}:task-definition/${local.name_prefix}-migrate:*",
+        ]
       },
       {
         Sid      = "DescribeTaskDefinitions"
@@ -205,10 +227,34 @@ resource "aws_iam_role_policy" "gha_app" {
         ]
       },
       {
-        Sid      = "PassTaskRoles"
-        Effect   = "Allow"
-        Action   = "iam:PassRole"
-        Resource = [aws_iam_role.execution.arn, aws_iam_role.task.arn]
+        Sid    = "RunMigrationTask"
+        Effect = "Allow"
+        Action = ["ecs:RunTask"]
+        Resource = [
+          aws_ecs_cluster.main.arn,
+          "arn:${local.partition}:ecs:${local.region}:${local.account_id}:task-definition/${local.name_prefix}-migrate:*",
+        ]
+      },
+      {
+        Sid    = "DescribeRunTaskNetwork"
+        Effect = "Allow"
+        Action = [
+          "ec2:DescribeNetworkInterfaces",
+          "ec2:DescribeSecurityGroups",
+          "ec2:DescribeSubnets",
+        ]
+        Resource = "*"
+      },
+      {
+        Sid    = "PassTaskRoles"
+        Effect = "Allow"
+        Action = "iam:PassRole"
+        Resource = [
+          aws_iam_role.execution.arn,
+          aws_iam_role.task.arn,
+          aws_iam_role.migrate_execution.arn,
+          aws_iam_role.migrate_task.arn,
+        ]
 
         Condition = {
           StringEquals = {
@@ -255,6 +301,8 @@ resource "aws_iam_role_policy" "gha_app" {
         Resource = [
           aws_cloudwatch_log_group.app.arn,
           "${aws_cloudwatch_log_group.app.arn}:*",
+          aws_cloudwatch_log_group.migrate.arn,
+          "${aws_cloudwatch_log_group.migrate.arn}:*",
         ]
       },
       {
@@ -404,6 +452,26 @@ resource "aws_iam_role_policy" "gha_terraform" {
           "logs:PutRetentionPolicy",
           "logs:TagResource",
           "logs:UntagResource",
+          "rds:AddTagsToResource",
+          "rds:CreateDBCluster",
+          "rds:CreateDBClusterParameterGroup",
+          "rds:CreateDBInstance",
+          "rds:CreateDBProxy",
+          "rds:CreateDBSubnetGroup",
+          "rds:DeleteDBCluster",
+          "rds:DeleteDBClusterParameterGroup",
+          "rds:DeleteDBInstance",
+          "rds:DeleteDBProxy",
+          "rds:DeleteDBSubnetGroup",
+          "rds:DeregisterDBProxyTargets",
+          "rds:ModifyDBCluster",
+          "rds:ModifyDBClusterParameterGroup",
+          "rds:ModifyDBInstance",
+          "rds:ModifyDBProxy",
+          "rds:ModifyDBProxyTargetGroup",
+          "rds:ModifyDBSubnetGroup",
+          "rds:RegisterDBProxyTargets",
+          "rds:RemoveTagsFromResource",
           "sns:CreateTopic",
           "sns:DeleteTopic",
           "sns:SetTopicAttributes",
@@ -413,6 +481,33 @@ resource "aws_iam_role_policy" "gha_terraform" {
           "sns:UntagResource",
         ]
         Resource = "*"
+
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion" = local.region
+          }
+        }
+      },
+      {
+        Sid      = "PassDbProxyRole"
+        Effect   = "Allow"
+        Action   = "iam:PassRole"
+        Resource = aws_iam_role.db_proxy.arn
+
+        Condition = {
+          StringEquals = {
+            "iam:PassedToService" = "rds.amazonaws.com"
+          }
+        }
+      },
+      {
+        Sid    = "ManageRdsMasterSecret"
+        Effect = "Allow"
+        Action = [
+          "secretsmanager:CreateSecret",
+          "secretsmanager:TagResource",
+        ]
+        Resource = "arn:${local.partition}:secretsmanager:${local.region}:${local.account_id}:secret:rds!*"
 
         Condition = {
           StringEquals = {

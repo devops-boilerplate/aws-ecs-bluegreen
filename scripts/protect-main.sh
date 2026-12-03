@@ -48,7 +48,9 @@ if ! gh api --method PUT "repos/${REPO}/branches/main/protection" --input - >/de
       "Terraform validate (bootstrap)",
       "Terraform validate (dev)",
       "Terraform validate (prod)",
-      "Terraform plan (dev)"
+      "Terraform plan (dev)",
+      "Database",
+      "Database schema drift"
     ]
   },
   "enforce_admins": true,

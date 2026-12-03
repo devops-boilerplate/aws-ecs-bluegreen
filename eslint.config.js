@@ -1,26 +1,20 @@
-'use strict';
+import js from "@eslint/js";
+import globals from "globals";
+import tseslint from "typescript-eslint";
 
-const js = require('@eslint/js');
-const globals = require('globals');
-
-module.exports = [
-  { ignores: ['node_modules/**', 'coverage/**', 'infra/**'] },
+export default tseslint.config(
+  { ignores: ["node_modules/**", "dist/**", "coverage/**", "infra/**", "drizzle/**"] },
   js.configs.recommended,
+  ...tseslint.configs.recommended,
   {
-    files: ['**/*.js'],
+    files: ["**/*.ts"],
     languageOptions: {
       ecmaVersion: 2024,
-      sourceType: 'commonjs',
+      sourceType: "module",
       globals: { ...globals.node },
     },
     rules: {
-      'no-console': 'off',
+      "no-console": "off",
     },
   },
-  {
-    files: ['test/**/*.js'],
-    languageOptions: {
-      globals: { ...globals.node, fetch: 'readonly' },
-    },
-  },
-];
+);

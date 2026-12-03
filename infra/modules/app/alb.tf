@@ -24,12 +24,12 @@ resource "aws_lb_target_group" "blue" {
 
   health_check {
     enabled             = true
-    path                = "/health"
+    path                = "/ready"
     port                = "traffic-port"
     protocol            = "HTTP"
     healthy_threshold   = 2
     unhealthy_threshold = 3
-    timeout             = 5
+    timeout             = 10
     interval            = 30
     matcher             = "200"
   }
@@ -49,12 +49,12 @@ resource "aws_lb_target_group" "green" {
 
   health_check {
     enabled             = true
-    path                = "/health"
+    path                = "/ready"
     port                = "traffic-port"
     protocol            = "HTTP"
     healthy_threshold   = 2
     unhealthy_threshold = 3
-    timeout             = 5
+    timeout             = 10
     interval            = 30
     matcher             = "200"
   }

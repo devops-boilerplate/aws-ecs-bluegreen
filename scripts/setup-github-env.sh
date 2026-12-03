@@ -127,6 +127,7 @@ configure_environment_variables() {
 
   local aws_region app_role terraform_role plan_role ecr_repository ecs_cluster ecs_service
   local task_family codedeploy_app codedeploy_group alb_name container_name container_port
+  local migration_task_family migration_sg
 
   aws_region="$(jq -r '.aws_region.value // empty' "$output_file")"
   app_role="$(jq -r '.github_app_role_arn.value // empty' "$output_file")"
@@ -142,6 +143,9 @@ configure_environment_variables() {
   container_name="$(jq -r '.container_name.value // empty' "$output_file")"
   container_port="$(jq -r '.container_port.value // empty' "$output_file")"
 
+  migration_task_family="$(jq -r '.db_migration_task_definition_family.value // empty' "$output_file")"
+  migration_sg="$(jq -r '.db_migration_security_group_id.value // empty' "$output_file")"
+
   local -A values=(
     [AWS_REGION]="$aws_region"
     [AWS_ROLE_ARN]="$app_role"
@@ -155,6 +159,8 @@ configure_environment_variables() {
     [ALB_NAME]="$alb_name"
     [CONTAINER_NAME]="$container_name"
     [CONTAINER_PORT]="$container_port"
+    [DB_MIGRATION_TASK_DEFINITION]="$migration_task_family"
+    [DB_MIGRATION_SECURITY_GROUP]="$migration_sg"
   )
 
   local name value
