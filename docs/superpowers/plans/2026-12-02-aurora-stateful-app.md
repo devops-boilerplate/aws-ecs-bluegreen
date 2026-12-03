@@ -2880,6 +2880,7 @@ git commit -m "Grant the CI roles the Aurora and migration permissions"
 Dans `deploy-env.yml`, `jobs.deploy.env`, après `CONTAINER_PORT` :
 
 ```yaml
+      ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
       DB_MIGRATION_TASK_DEFINITION: ${{ vars.DB_MIGRATION_TASK_DEFINITION }}
       DB_MIGRATION_SECURITY_GROUP: ${{ vars.DB_MIGRATION_SECURITY_GROUP }}
 ```
@@ -3001,6 +3002,10 @@ Ensuite, après `Apply the database migrations` et avant `Download the current t
             --image-ids imageTag="${{ inputs.image_tag }}" \
             --query 'images[0].imageManifest' \
             --output text)
+          if [ -z "$MANIFEST" ] || [ "$MANIFEST" = "None" ]; then
+            echo "::error::Unable to read the image manifest for tag ${{ inputs.image_tag }}."
+            exit 1
+          fi
           aws ecr put-image \
             --repository-name "$ECR_REPOSITORY" \
             --image-tag bootstrap \
@@ -3053,8 +3058,10 @@ bootstrap = names.index("Ensure the bootstrap image tag exists")
 scan = names.index("Scan the image (blocking on fixable HIGH/CRITICAL)")
 download = steps[names.index("Download the migration task definition")]
 assert apply < migration < bootstrap < taskdef
+assert migration < bootstrap < taskdef
 assert scan < bootstrap
 
+assert wf["jobs"]["deploy"]["env"]["ECR_REPOSITORY"] == "${{ vars.ECR_REPOSITORY }}"
 assert wf["jobs"]["deploy"]["env"]["DB_MIGRATION_TASK_DEFINITION"] == "${{ vars.DB_MIGRATION_TASK_DEFINITION }}"
 assert wf["jobs"]["deploy"]["env"]["DB_MIGRATION_SECURITY_GROUP"] == "${{ vars.DB_MIGRATION_SECURITY_GROUP }}"
 
@@ -3290,7 +3297,8 @@ Expected: `Terraform apply (dev)` crée Aurora/proxy, `Deploy dev` construit l'i
 
 Le premier déploiement est greenfield : `Ensure the bootstrap image tag exists`
 crée l'alias après la migration, donc le task set blue initial peut devenir sain
-avec `/ready` avant d'être remplacé par CodeDeploy.
+avec `/ready` avant d'être remplacé par CodeDeploy. L'ALB peut renvoyer 503
+pendant cette fenêtre, attendue et bornée par la durée de la migration.
 
 - [ ] **Step 7: Vérifier le CRUD dev**
 

@@ -59,6 +59,7 @@ jobs:
       ALB_NAME: ${{ vars.ALB_NAME }}
       CONTAINER_NAME: ${{ vars.CONTAINER_NAME }}
       CONTAINER_PORT: ${{ vars.CONTAINER_PORT }}
+      ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
       DB_MIGRATION_TASK_DEFINITION: ${{ vars.DB_MIGRATION_TASK_DEFINITION }}
       DB_MIGRATION_SECURITY_GROUP: ${{ vars.DB_MIGRATION_SECURITY_GROUP }}
 
@@ -362,6 +363,10 @@ jobs:
             --image-ids imageTag="${{ inputs.image_tag }}" \
             --query 'images[0].imageManifest' \
             --output text)
+          if [ -z "$MANIFEST" ] || [ "$MANIFEST" = "None" ]; then
+            echo "::error::Unable to read the image manifest for tag ${{ inputs.image_tag }}."
+            exit 1
+          fi
           aws ecr put-image \
             --repository-name "$ECR_REPOSITORY" \
             --image-tag bootstrap \

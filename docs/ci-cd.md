@@ -184,7 +184,9 @@ même image que l'application et la commande `node dist/db/migrate.js` :
    group de migration, puis attente de l'arrêt de la tâche ;
 5. vérification du code de sortie ; en cas d'échec, les derniers logs
    `/ecs/<cluster>-migrate` sont publiés et le job échoue ;
-6. récupération de la task definition applicative, remplacement de l'image et
+6. création de l'alias ECR `bootstrap` s'il manque, une fois la migration
+   réussie ;
+7. récupération de la task definition applicative, remplacement de l'image et
    déploiement CodeDeploy.
 
 Une migration en échec arrête donc le pipeline **avant** CodeDeploy : l'ancienne
@@ -478,7 +480,10 @@ n'est correct que lorsque l'apply lui-même n'a pas abouti.
 - Au premier déploiement, le workflow crée l'alias `bootstrap` vers l'image
   publiée s'il n'existe pas, après la migration. Il ne le réécrit jamais : le
   tag reste immuable et le task set blue initial peut devenir sain avec `/ready`
-  avant d'être remplacé par CodeDeploy.
+  avant d'être remplacé par CodeDeploy. Sur un premier déploiement greenfield,
+  le task set blue initial ne peut pas tirer `:bootstrap` tant que la migration
+  n'a pas terminé et créé l'alias : l'ALB peut donc renvoyer 503 pendant cette
+  fenêtre, attendue et bornée par la durée de la migration.
 - Le build produit un index OCI (manifeste `linux/arm64` + manifeste
   d'attestation). Le workflow extrait le digest du manifeste `linux/arm64` et
   l'utilise pour le scan, le SBOM, l'attestation et la définition de tâche.

@@ -370,7 +370,10 @@ un code de sortie nul avant de toucher à la task definition applicative.
   `bootstrap`. Au premier déploiement, `deploy-env.yml` crée l'alias ECR
   `bootstrap` vers l'image publiée s'il manque, après la migration, sans jamais
   le réécrire : le task set blue initial peut donc devenir sain avec `/ready`
-  avant que CodeDeploy ne le remplace. Si l'alias existe déjà, il est conservé
+  avant que CodeDeploy ne le remplace. Sur un premier déploiement greenfield, le
+  task set blue initial attend la fin de la migration avant de pouvoir tirer
+  `:bootstrap` ; l'ALB peut donc renvoyer 503 pendant cette fenêtre, attendue et
+  bornée par la durée de la migration. Si l'alias existe déjà, il est conservé
   (tag immuable).
 - Le premier déploiement enregistre une révision avec l'image réelle par digest.
 - Le deployment group bascule le trafic automatiquement dès que le task set de
