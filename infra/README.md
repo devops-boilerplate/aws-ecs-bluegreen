@@ -351,6 +351,10 @@ un code de sortie nul avant de toucher à la task definition applicative.
   intervalle 30 s, 2 succès / 3 échecs, matcher 200) : CodeDeploy ne bascule le
   trafic que vers une cible capable d'atteindre Aurora via le proxy. Le health
   check du conteneur ECS reste `/health` (liveness).
+- Transition d'un stack existant : ce dépôt est greenfield. Sur une application
+  déjà live dont les target groups sondent encore `/health`, conserver l'ancien
+  chemin jusqu'à ce qu'un task set `/ready`-capable soit sain, puis basculer les
+  deux target groups (ou déployer l'application d'abord).
 - CodeDeploy utilise la paire `blue`/`green`. Il bascule d'abord le listener de
   test vers le target group de remplacement, puis le listener de production.
   Les deux listeners doivent pointer vers le target group primaire au début du
@@ -363,10 +367,11 @@ un code de sortie nul avant de toucher à la task definition applicative.
   service : CodeDeploy et l'autoscaling en sont propriétaires après le premier
   apply.
 - La task definition initiale utilise l'image `:<image_tag>`, par défaut
-  `bootstrap`. Elle permet de créer le service avant le premier passage de la
-  CI. Tant que ce premier déploiement n'a pas eu lieu, les tâches peuvent rester
-  unhealthy car l'image `:bootstrap` n'existe pas. C'est attendu et cela
-  n'empêche pas le premier déploiement CodeDeploy.
+  `bootstrap`. Au premier déploiement, `deploy-env.yml` crée l'alias ECR
+  `bootstrap` vers l'image publiée s'il manque, sans jamais le réécrire : le
+  task set blue initial peut donc devenir sain avec `/ready` avant que
+  CodeDeploy ne le remplace. Si l'alias existe déjà, il est conservé (tag
+  immuable).
 - Le premier déploiement enregistre une révision avec l'image réelle par digest.
 - Le deployment group bascule le trafic automatiquement dès que le task set de
   remplacement est sain. Un échec ou une alarme déclenche le rollback. Pour

@@ -183,6 +183,26 @@ jobs:
           exit-code: 1
           format: table
 
+      - name: Ensure the bootstrap image tag exists
+        run: |
+          set -euo pipefail
+          if aws ecr describe-images \
+            --repository-name "$ECR_REPOSITORY" \
+            --image-ids imageTag=bootstrap >/dev/null 2>&1; then
+            echo "bootstrap tag already exists"
+            exit 0
+          fi
+          MANIFEST=$(aws ecr batch-get-image \
+            --repository-name "$ECR_REPOSITORY" \
+            --image-ids imageTag="${{ inputs.image_tag }}" \
+            --query 'images[0].imageManifest' \
+            --output text)
+          aws ecr put-image \
+            --repository-name "$ECR_REPOSITORY" \
+            --image-tag bootstrap \
+            --image-manifest "$MANIFEST" >/dev/null
+          echo "bootstrap tag created"
+
       - name: Generate SPDX SBOM
         uses: anchore/sbom-action@v0
         with:
@@ -258,6 +278,11 @@ jobs:
 
       - name: Download the migration task definition
         run: |
+          set -euo pipefail
+
+          : "${DB_MIGRATION_TASK_DEFINITION:?run scripts/setup-github-env.sh for this environment}"
+          : "${DB_MIGRATION_SECURITY_GROUP:?run scripts/setup-github-env.sh for this environment}"
+
           aws ecs describe-task-definition \
             --task-definition "$DB_MIGRATION_TASK_DEFINITION" \
             --query taskDefinition \
@@ -276,9 +301,6 @@ jobs:
           RENDERED: ${{ steps.render-migration.outputs.task-definition }}
         run: |
           set -euo pipefail
-
-          : "${DB_MIGRATION_TASK_DEFINITION:?run scripts/setup-github-env.sh for this environment}"
-          : "${DB_MIGRATION_SECURITY_GROUP:?run scripts/setup-github-env.sh for this environment}"
 
           jq 'del(
             .taskDefinitionArn,

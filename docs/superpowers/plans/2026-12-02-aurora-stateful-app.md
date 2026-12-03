@@ -2888,11 +2888,44 @@ Remplacer `timeout-minutes: 40` par `timeout-minutes: 50`.
 
 - [ ] **Step 2: Ajouter les étapes de migration**
 
-Dans `jobs.deploy.steps`, après `Configure AWS credentials (application)` et avant `Download the current task definition`, insérer :
+D'abord, ajouter l'alias bootstrap juste après `Scan the image` et avant `Generate SPDX SBOM` :
+
+```yaml
+      - name: Ensure the bootstrap image tag exists
+        run: |
+          set -euo pipefail
+          if aws ecr describe-images \
+            --repository-name "$ECR_REPOSITORY" \
+            --image-ids imageTag=bootstrap >/dev/null 2>&1; then
+            echo "bootstrap tag already exists"
+            exit 0
+          fi
+          MANIFEST=$(aws ecr batch-get-image \
+            --repository-name "$ECR_REPOSITORY" \
+            --image-ids imageTag="${{ inputs.image_tag }}" \
+            --query 'images[0].imageManifest' \
+            --output text)
+          aws ecr put-image \
+            --repository-name "$ECR_REPOSITORY" \
+            --image-tag bootstrap \
+            --image-manifest "$MANIFEST" >/dev/null
+          echo "bootstrap tag created"
+```
+
+L'alias pointe vers la nouvelle image, qui expose `/ready` : le task set blue
+initial peut devenir sain avant que CodeDeploy ne le remplace. Il n'est créé que
+s'il manque, pour respecter l'immutabilité des tags ECR.
+
+Ensuite, dans `jobs.deploy.steps`, après `Configure AWS credentials (application)` et avant `Download the current task definition`, insérer :
 
 ```yaml
       - name: Download the migration task definition
         run: |
+          set -euo pipefail
+
+          : "${DB_MIGRATION_TASK_DEFINITION:?run scripts/setup-github-env.sh for this environment}"
+          : "${DB_MIGRATION_SECURITY_GROUP:?run scripts/setup-github-env.sh for this environment}"
+
           aws ecs describe-task-definition \
             --task-definition "$DB_MIGRATION_TASK_DEFINITION" \
             --query taskDefinition \
@@ -3015,10 +3048,17 @@ names = [s.get("name") for s in steps]
 apply = names.index("Apply the reviewed Terraform plan")
 migration = names.index("Apply the database migrations")
 taskdef = names.index("Download the current task definition")
+bootstrap = names.index("Ensure the bootstrap image tag exists")
+scan = names.index("Scan the image (blocking on fixable HIGH/CRITICAL)")
+download = steps[names.index("Download the migration task definition")]
 assert apply < migration < taskdef
+assert scan < bootstrap
 
 assert wf["jobs"]["deploy"]["env"]["DB_MIGRATION_TASK_DEFINITION"] == "${{ vars.DB_MIGRATION_TASK_DEFINITION }}"
 assert wf["jobs"]["deploy"]["env"]["DB_MIGRATION_SECURITY_GROUP"] == "${{ vars.DB_MIGRATION_SECURITY_GROUP }}"
+
+assert "DB_MIGRATION_TASK_DEFINITION:?" in download["run"]
+assert "DB_MIGRATION_SECURITY_GROUP:?" in download["run"]
 
 step = steps[migration]
 assert "DB_MIGRATION_SECURITY_GROUP" in step["run"]
@@ -3245,7 +3285,11 @@ RUN_ID=$(gh run list --workflow=deploy.yml --limit 1 --json databaseId --jq '.[0
 gh run watch "$RUN_ID" --exit-status
 ```
 
-Expected: `Terraform apply (dev)` crée Aurora/proxy, `Deploy dev` construit l'image, applique la migration, déploie et passe le smoke test.
+Expected: `Terraform apply (dev)` crée Aurora/proxy, `Deploy dev` construit l'image, crée l'alias `bootstrap` s'il manque, applique la migration, déploie et passe le smoke test.
+
+Le premier déploiement est greenfield : `Ensure the bootstrap image tag exists`
+crée l'alias après le scan, donc le task set blue initial peut devenir sain avec
+`/ready` avant d'être remplacé par CodeDeploy.
 
 - [ ] **Step 7: Vérifier le CRUD dev**
 
@@ -3253,7 +3297,7 @@ Expected: `Terraform apply (dev)` crée Aurora/proxy, `Deploy dev` construit l'i
 cd /home/eliot/Programming/Perso/AWS/aws-ecs-bluegreen
 export AWS_PROFILE=dev-admin
 ALB=$(terraform -chdir=infra/live/dev output -raw alb_dns_name)
-curl -s "http://$ALB/ready"; echo
+curl -fsS "http://$ALB/ready"; echo
 curl -s -X POST "http://$ALB/items" -H 'content-type: application/json' -d '{"name":"portfolio"}'; echo
 curl -s "http://$ALB/items"; echo
 ```
@@ -3294,7 +3338,7 @@ RUN_ID=$(gh run list --workflow=deploy.yml --limit 1 --json databaseId --jq '.[0
 gh run watch "$RUN_ID"
 ```
 
-Expected: `plan-prod` vert, `Deploy prod` en attente d'approbation. Approuver dans **Actions → Deploy → Review deployments → prod → Approve and deploy**. Le job applique le plan, exécute la migration, déploie et passe le smoke test.
+Expected: `plan-prod` vert, `Deploy prod` en attente d'approbation. Approuver dans **Actions → Deploy → Review deployments → prod → Approve and deploy**. Le job applique le plan, crée l'alias `bootstrap` s'il manque, exécute la migration, déploie et passe le smoke test.
 
 - [ ] **Step 10: Vérifier prod**
 
@@ -3302,7 +3346,7 @@ Expected: `plan-prod` vert, `Deploy prod` en attente d'approbation. Approuver da
 cd /home/eliot/Programming/Perso/AWS/aws-ecs-bluegreen
 export AWS_PROFILE=dev-admin
 ALB=$(terraform -chdir=infra/live/prod output -raw alb_dns_name)
-curl -s "http://$ALB/ready"; echo
+curl -fsS "http://$ALB/ready"; echo
 curl -s -X POST "http://$ALB/items" -H 'content-type: application/json' -d '{"name":"prod"}'; echo
 curl -s "http://$ALB/items"; echo
 aws deploy list-deployments --application-name aws-ecs-bluegreen-prod \

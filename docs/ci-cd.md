@@ -202,6 +202,11 @@ pendant un canary.
   3 échecs pour passer malsain. CodeDeploy ne bascule donc le trafic que vers
   une cible capable d'atteindre Aurora via le proxy. Le health check du
   conteneur ECS reste `/health` (liveness).
+- Transition d'un stack existant : ce dépôt est appliqué en greenfield. Si
+  l'apply vise une application déjà live dont les target groups sondent encore
+  `/health`, conserver l'ancien chemin jusqu'à ce qu'un task set `/ready`-capable
+  soit sain, puis basculer les deux target groups (ou déployer l'application
+  d'abord). L'E2E de ce dépôt est greenfield et utilise l'alias `bootstrap`.
 - Le smoke test post-déploiement vérifie `/health`, `/ready` et `/`. Un `/ready`
   en échec pointe vers la chaîne app → proxy → Aurora : security groups,
   migration, rôle `app`, token IAM ou disponibilité de la base.
@@ -354,7 +359,11 @@ applicatif.
    - pousse le tag `sha-<commit>` ; l'index OCI contient le manifeste ARM64 et
      l'attestation de provenance BuildKit ;
    - résout le digest du manifeste `linux/arm64` dans cet index ;
-   - scanne cette image, génère le SBOM et l'attestation de provenance ;
+   - scanne cette image ;
+   - crée l'alias ECR `bootstrap` s'il manque, vers l'image qui vient d'être
+     publiée : la task definition initiale peut ainsi devenir saine avec
+     `/ready` avant le premier CodeDeploy ;
+   - génère le SBOM et l'attestation de provenance ;
    - exécute la tâche `db-migrate` sur la nouvelle image, attend son arrêt et
      vérifie son code de sortie ;
    - récupère la définition de tâche courante, remplace l'image par
@@ -466,6 +475,10 @@ n'est correct que lorsque l'apply lui-même n'a pas abouti.
 - Lorsqu'un workflow est relancé, le job détecte que le tag existe déjà,
   réutilise son digest et ne reconstruit pas l'image. Les scans, le SBOM et
   l'attestation sont tout de même rejoués.
+- Au premier déploiement, le workflow crée l'alias `bootstrap` vers l'image
+  publiée s'il n'existe pas. Il ne le réécrit jamais : le tag reste immuable et
+  le task set blue initial peut devenir sain avec `/ready` avant d'être remplacé
+  par CodeDeploy.
 - Le build produit un index OCI (manifeste `linux/arm64` + manifeste
   d'attestation). Le workflow extrait le digest du manifeste `linux/arm64` et
   l'utilise pour le scan, le SBOM, l'attestation et la définition de tâche.
