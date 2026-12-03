@@ -2888,35 +2888,7 @@ Remplacer `timeout-minutes: 40` par `timeout-minutes: 50`.
 
 - [ ] **Step 2: Ajouter les étapes de migration**
 
-D'abord, ajouter l'alias bootstrap juste après `Scan the image` et avant `Generate SPDX SBOM` :
-
-```yaml
-      - name: Ensure the bootstrap image tag exists
-        run: |
-          set -euo pipefail
-          if aws ecr describe-images \
-            --repository-name "$ECR_REPOSITORY" \
-            --image-ids imageTag=bootstrap >/dev/null 2>&1; then
-            echo "bootstrap tag already exists"
-            exit 0
-          fi
-          MANIFEST=$(aws ecr batch-get-image \
-            --repository-name "$ECR_REPOSITORY" \
-            --image-ids imageTag="${{ inputs.image_tag }}" \
-            --query 'images[0].imageManifest' \
-            --output text)
-          aws ecr put-image \
-            --repository-name "$ECR_REPOSITORY" \
-            --image-tag bootstrap \
-            --image-manifest "$MANIFEST" >/dev/null
-          echo "bootstrap tag created"
-```
-
-L'alias pointe vers la nouvelle image, qui expose `/ready` : le task set blue
-initial peut devenir sain avant que CodeDeploy ne le remplace. Il n'est créé que
-s'il manque, pour respecter l'immutabilité des tags ECR.
-
-Ensuite, dans `jobs.deploy.steps`, après `Configure AWS credentials (application)` et avant `Download the current task definition`, insérer :
+Dans `jobs.deploy.steps`, après `Configure AWS credentials (application)` et avant `Download the current task definition`, insérer :
 
 ```yaml
       - name: Download the migration task definition
@@ -3012,6 +2984,35 @@ Ensuite, dans `jobs.deploy.steps`, après `Configure AWS credentials (applicatio
           echo "Database migrations applied."
 ```
 
+Ensuite, après `Apply the database migrations` et avant `Download the current task definition`, ajouter l'alias bootstrap :
+
+```yaml
+      - name: Ensure the bootstrap image tag exists
+        run: |
+          set -euo pipefail
+          if aws ecr describe-images \
+            --repository-name "$ECR_REPOSITORY" \
+            --image-ids imageTag=bootstrap >/dev/null 2>&1; then
+            echo "bootstrap tag already exists"
+            exit 0
+          fi
+          MANIFEST=$(aws ecr batch-get-image \
+            --repository-name "$ECR_REPOSITORY" \
+            --image-ids imageTag="${{ inputs.image_tag }}" \
+            --query 'images[0].imageManifest' \
+            --output text)
+          aws ecr put-image \
+            --repository-name "$ECR_REPOSITORY" \
+            --image-tag bootstrap \
+            --image-manifest "$MANIFEST" >/dev/null
+          echo "bootstrap tag created"
+```
+
+L'alias pointe vers la nouvelle image, qui expose `/ready` : le task set blue
+initial peut devenir sain après la migration, avant que CodeDeploy ne le
+remplace. Il n'est créé que s'il manque, pour respecter l'immutabilité des tags
+ECR.
+
 - [ ] **Step 3: Publier les nouvelles variables dans le script**
 
 Dans `scripts/setup-github-env.sh`, ajouter aux locales de `configure_environment_variables` :
@@ -3051,7 +3052,7 @@ taskdef = names.index("Download the current task definition")
 bootstrap = names.index("Ensure the bootstrap image tag exists")
 scan = names.index("Scan the image (blocking on fixable HIGH/CRITICAL)")
 download = steps[names.index("Download the migration task definition")]
-assert apply < migration < taskdef
+assert apply < migration < bootstrap < taskdef
 assert scan < bootstrap
 
 assert wf["jobs"]["deploy"]["env"]["DB_MIGRATION_TASK_DEFINITION"] == "${{ vars.DB_MIGRATION_TASK_DEFINITION }}"
@@ -3285,11 +3286,11 @@ RUN_ID=$(gh run list --workflow=deploy.yml --limit 1 --json databaseId --jq '.[0
 gh run watch "$RUN_ID" --exit-status
 ```
 
-Expected: `Terraform apply (dev)` crée Aurora/proxy, `Deploy dev` construit l'image, crée l'alias `bootstrap` s'il manque, applique la migration, déploie et passe le smoke test.
+Expected: `Terraform apply (dev)` crée Aurora/proxy, `Deploy dev` construit l'image, applique la migration, crée l'alias `bootstrap` s'il manque, déploie et passe le smoke test.
 
 Le premier déploiement est greenfield : `Ensure the bootstrap image tag exists`
-crée l'alias après le scan, donc le task set blue initial peut devenir sain avec
-`/ready` avant d'être remplacé par CodeDeploy.
+crée l'alias après la migration, donc le task set blue initial peut devenir sain
+avec `/ready` avant d'être remplacé par CodeDeploy.
 
 - [ ] **Step 7: Vérifier le CRUD dev**
 
@@ -3338,7 +3339,7 @@ RUN_ID=$(gh run list --workflow=deploy.yml --limit 1 --json databaseId --jq '.[0
 gh run watch "$RUN_ID"
 ```
 
-Expected: `plan-prod` vert, `Deploy prod` en attente d'approbation. Approuver dans **Actions → Deploy → Review deployments → prod → Approve and deploy**. Le job applique le plan, crée l'alias `bootstrap` s'il manque, exécute la migration, déploie et passe le smoke test.
+Expected: `plan-prod` vert, `Deploy prod` en attente d'approbation. Approuver dans **Actions → Deploy → Review deployments → prod → Approve and deploy**. Le job applique le plan, exécute la migration, crée l'alias `bootstrap` s'il manque, déploie et passe le smoke test.
 
 - [ ] **Step 10: Vérifier prod**
 

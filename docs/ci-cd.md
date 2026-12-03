@@ -360,12 +360,12 @@ applicatif.
      l'attestation de provenance BuildKit ;
    - résout le digest du manifeste `linux/arm64` dans cet index ;
    - scanne cette image ;
-   - crée l'alias ECR `bootstrap` s'il manque, vers l'image qui vient d'être
-     publiée : la task definition initiale peut ainsi devenir saine avec
-     `/ready` avant le premier CodeDeploy ;
    - génère le SBOM et l'attestation de provenance ;
    - exécute la tâche `db-migrate` sur la nouvelle image, attend son arrêt et
      vérifie son code de sortie ;
+   - crée l'alias ECR `bootstrap` s'il manque, vers l'image qui vient d'être
+     publiée : la task definition initiale peut ainsi devenir saine avec
+     `/ready` seulement après la migration, avant le premier CodeDeploy ;
    - récupère la définition de tâche courante, remplace l'image par
      `<repo>@<digest>` et enregistre une nouvelle révision ;
    - crée un déploiement CodeDeploy all-at-once et attend son succès ;
@@ -476,9 +476,9 @@ n'est correct que lorsque l'apply lui-même n'a pas abouti.
   réutilise son digest et ne reconstruit pas l'image. Les scans, le SBOM et
   l'attestation sont tout de même rejoués.
 - Au premier déploiement, le workflow crée l'alias `bootstrap` vers l'image
-  publiée s'il n'existe pas. Il ne le réécrit jamais : le tag reste immuable et
-  le task set blue initial peut devenir sain avec `/ready` avant d'être remplacé
-  par CodeDeploy.
+  publiée s'il n'existe pas, après la migration. Il ne le réécrit jamais : le
+  tag reste immuable et le task set blue initial peut devenir sain avec `/ready`
+  avant d'être remplacé par CodeDeploy.
 - Le build produit un index OCI (manifeste `linux/arm64` + manifeste
   d'attestation). Le workflow extrait le digest du manifeste `linux/arm64` et
   l'utilise pour le scan, le SBOM, l'attestation et la définition de tâche.
