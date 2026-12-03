@@ -13,7 +13,7 @@ export function registerHealthRoutes(app: FastifyInstance, deps: AppDeps): void 
     uptimeSeconds: uptimeSeconds(deps.startedAt),
   }));
 
-  app.get("/ready", async (_request, reply) => {
+  app.get("/ready", async (request, reply) => {
     try {
       await deps.readiness();
       return {
@@ -21,7 +21,8 @@ export function registerHealthRoutes(app: FastifyInstance, deps: AppDeps): void 
         version: deps.version,
         uptimeSeconds: uptimeSeconds(deps.startedAt),
       };
-    } catch {
+    } catch (error) {
+      request.log.error({ err: error }, "readiness check failed");
       return reply.status(503).send({
         status: "not_ready",
         version: deps.version,

@@ -297,7 +297,7 @@ export function registerHealthRoutes(app: FastifyInstance, deps: AppDeps): void 
     uptimeSeconds: uptimeSeconds(deps.startedAt),
   }));
 
-  app.get("/ready", async (_request, reply) => {
+  app.get("/ready", async (request, reply) => {
     try {
       await deps.readiness();
       return {
@@ -305,7 +305,8 @@ export function registerHealthRoutes(app: FastifyInstance, deps: AppDeps): void 
         version: deps.version,
         uptimeSeconds: uptimeSeconds(deps.startedAt),
       };
-    } catch {
+    } catch (error) {
+      request.log.error({ err: error }, "readiness check failed");
       return reply.status(503).send({
         status: "not_ready",
         version: deps.version,
@@ -1186,7 +1187,10 @@ export function createPool(config: DatabaseConfig): Pool {
     max: 5,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 5_000,
-    statement_timeout: 5_000,
+    // RDS Proxy rejects the statement_timeout startup option with
+    // "0A000 Feature not supported". query_timeout is enforced client-side
+    // by pg and is never sent to the server.
+    query_timeout: 5_000,
     application_name: "aws-ecs-bluegreen",
   } as const;
 
